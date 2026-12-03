@@ -97,3 +97,8 @@ Monocraft (vendor/monocraft.woff2, a Latin subset)
 Monochrome (web-mono/, built from https://github.com/monochrome-music/monochrome)
   Apache License 2.0; the license text is in web-mono/LICENSE-monochrome.txt. Modified for Undertow: its data sources, error reporting, analytics and accounts
   are replaced by Undertow's gateway and logins. The exact changes are monochrome-port/patch.py.
+
+----------------------------------------------------------------------------------------------------
+Undertow Connect web page (connect/ui/material.js): bundle of appoxy/material 3.7.5 (Apache License 2.0,
+https://github.com/appoxy/material) and Lit 3 (BSD 3-Clause, Copyright (c) 2017 Google LLC),
+built with esbuild. Source and licenses: https://github.com/appoxy/material and https://github.com/lit/lit

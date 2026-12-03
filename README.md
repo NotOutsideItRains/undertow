@@ -101,7 +101,7 @@ All optional, set as environment variables.
 
 ## More things you can run
 
-- **Raspberry Pi / Bluetooth speaker receiver** (Monochrome Connect): `connect/README.md`.
+- **Raspberry Pi / Bluetooth speaker receiver** (Undertow Connect): `connect/README.md`.
 - **Discord voice bot**: `discord-bot/README.md`.
 - **Discord Rich Presence app**: `rpc-app/`. It is built with your addresses inside it, so **recompile it on your own computer** (needs Go, plus `rsvg-convert` and a type-2 AppImage for the Linux AppImage): `ORIGINS=https://music.example.com,https://player.example.com ./build.sh`, then copy the results from `rpc-app/dist/` to `downloads/`. Without `ORIGINS` it only trusts `http://localhost:7000`. A build you already have can be told about another site with `--allow https://music.example.com`. By default it shows the shared "Monochrome Player" Discord card, which anyone may use; set `CLIENT_ID=` to use your own Discord application.
 
@@ -144,25 +144,27 @@ Not in git (see `.gitignore`): `data.json` and the other runtime state, `.secret
 For the people an admin allowed (the same rule as the first player: an admin, or a member with the speaker permission), Monochrome has a speaker button in the player bar. With it on, the song plays out of the server's sound card (ffmpeg into ALSA, `lib/speaker.mjs`) and the page is the remote: play, pause, seek and the next song work as usual, and a small panel above the player bar has the device name, a volume slider and Stop. People without access see nothing (the server answers 403 and the button is never added).
 
 - Server: `/__off/speaker` in `lib/playerhost.mjs` (GET for the status, POST for the actions), backed by `speakerAllowed` and `speakerAct` in `server.mjs`, which the first player's `/api/play/speaker` uses too, so the two players share one rule and one speaker.
+- The receiver's web pages live in `connect/ui/` (`material.js` is a single esbuild bundle of the Material components used, Apache-2.0, with Lit under BSD-3-Clause) and the server hands them out publicly at `/__off/connect/ui/` for the receiver to download.
 - Client: `monochrome-port/undertow-speaker.js`, loaded as `/speaker.js` (`patch.py` copies it into a rebuild and adds the script tag; `web-mono/speaker.js` is the built copy). It reads the song from the audio element's address (`/audio/<id>?quality=...`), so Monochrome's own player code is not patched. The page's own copy of the song keeps playing, muted, so the progress bar and lyrics follow its clock; every second it is pulled back to the server's place. When the server's copy ends, the page's copy ends a moment later and Monochrome goes on to the next song, shuffle or repeat itself.
 - A song that is not one of Undertow's (no `/audio/<id>` address) plays on the device instead. The choice is remembered per browser.
 - The sound card is picked as for the first player (`SPEAKER_DEVICE`, `SPEAKER_NAME` and `SPEAKER_CARD` in the environment override the detection).
 
-## Monochrome Connect
+## Undertow Connect
 
 Like Spotify Connect: the speaker button in Monochrome lists your devices next to the server speakers, and a song can play on any of them while the page is the remote (play, pause, seek, volume and the next song all work). Three kinds of device:
 
-- **A Raspberry Pi (or any Linux box)**: `connect/agent.py`, one Python file (3.8+, standard library only) that the server also hands out at `/__off/connect/agent.py`. It plays with mpv or ffplay, or with **your own shell commands** in `~/.config/monochrome-connect/commands.ini` (play, volume, before/after, for waking a Bluetooth speaker and so on). See `connect/README.md`.
+- **A Raspberry Pi (or any Linux box)**: `connect/agent.py`, one Python file (3.8+, standard library only) that the server also hands out at `/__off/connect/agent.py`. It plays with mpv or ffplay, or with **your own shell commands** in `~/.config/undertow-connect/commands.ini` (play, volume, before/after, for waking a Bluetooth speaker and so on). It also serves a **web page** (built with [appoxy/material](https://github.com/appoxy/material)) to control it, pair and choose Bluetooth speakers and sound outputs, and a **TV page** that shows what is playing; it warns you when you start it over SSH (it dies when SSH closes: use tmux). See `connect/README.md`.
 - **Another screen**: open `/connect` in any browser, press Start, and that phone, laptop or TV is a device.
 - **The server speakers**: the existing sound-card speaker, in the same picker (still needs the speaker permission).
 
 How it is built (`lib/connect.mjs`, routes in `lib/playerhost.mjs` under `/__off/connect/`):
 
 - Receivers call the server, never the other way round: a long poll (`poll?since=N`, about 25 s) for commands and a status report about once a second. So it works behind NAT and the Cloudflare tunnel, and the server never connects to or runs anything on a device.
-- The only commands are play, pause, resume, seek, volume and stop. The server sends no shell. The values (song address, start second, volume, title) reach your commands only as environment variables (`MC_URL`, `MC_POS`, `MC_DUR`, `MC_VOL`, `MC_TITLE`), never pasted into a command line.
+- The only commands are play, pause, resume, seek, volume and stop. The server sends no shell. The values (song address, start second, volume, title, and the song, artist, album and cover for the TV page) reach your commands only as environment variables (`UC_URL`, `UC_POS`, `UC_DUR`, `UC_VOL`, `UC_TITLE`, `UC_SONG`, `UC_ARTIST`, `UC_ALBUM`; the old `MC_` names still work), never pasted into a command line.
 - Pairing works like a TV app: the receiver shows a code (`ABCD-EFGH`, valid 10 minutes, single use), you type it into Monochrome, and the receiver then collects its own token. Only a hash of the token is stored, and removing the device in Monochrome revokes it. The receiver prints which account paired it.
 - Devices are owner-only (you only see and control your own, at most 10 each). Any signed-in user can use Connect; the server speakers keep their own permission.
 - Players get signed audio links (HMAC with the file key, bound to device, song and quality, 6 hours), so mpv or a browser tab needs no cookie. The agent refuses song addresses that are not on the server it paired with.
+- The receiver's web pages live in `connect/ui/` (`material.js` is a single esbuild bundle of the Material components used, Apache-2.0, with Lit under BSD-3-Clause) and the server hands them out publicly at `/__off/connect/ui/` for the receiver to download.
 - Client: `monochrome-port/undertow-speaker.js` (the picker) and `monochrome-port/connect-receiver.{html,js}` (the `/connect` page), copied by `patch.py` into a rebuild; `web-mono/` holds the built copies (they must stay identical).
 - Tests for the receiver: `python3 -m unittest discover -s connect -v`.
 

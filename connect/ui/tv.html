@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Now playing</title>
+<link rel="stylesheet" href="/ui/tv.css">
+</head>
+<body>
+<div id="bg"></div><div id="shade"></div>
+<div id="title"></div><div id="clock"></div>
+<div id="stage">
+  <div class="now" id="now" hidden>
+    <div class="cover" id="cover"><img id="img" alt=""></div>
+    <div class="text"><h1 id="song"></h1><p class="artist" id="artist"></p><p class="album" id="album"></p>
+      <div class="bar"><i id="fill"></i></div><div class="times"><span id="pos"></span><span id="dur"></span></div></div>
+  </div>
+  <div id="idle" hidden><div class="big" id="idleClock"></div><div class="name" id="idleName"></div><div class="hint" id="idleHint"></div></div>
+</div>
+<div id="problem" hidden></div>
+<div id="off"></div>
+<script src="/ui/tv.js"></script>
+</body>
+</html>

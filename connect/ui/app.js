@@ -1,0 +1,154 @@
+// Undertow Connect control page. Plain DOM + the bundled Material components (material.js). Nothing here is built from server text with innerHTML:
+// names and titles always go in with textContent.
+const $ = (id) => document.getElementById(id);
+const ICON = {
+  play: "M8 5v14l11-7z", pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z", skip: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z", stop: "M6 6h12v12H6z",
+  vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z", bt: "M17.71 7.71 12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z",
+  check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z", speaker: "M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z",
+};
+const svg = (d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", "24"); s.setAttribute("height", "24"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("fill", "currentColor"); p.setAttribute("d", d); s.append(p); return s; };
+const setIcon = (el, name) => el.replaceChildren(svg(ICON[name]));
+const time = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+let toastTimer;
+const toast = (t) => { const e = $("toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), 3500); };
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-UC": "1" }, body: JSON.stringify(body) };
+  const r = await fetch("/api/" + path, { ...opt, credentials: "same-origin" });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || j.message || "Request failed (" + r.status + ")");
+  return j;
+}
+
+// ---- tabs
+const panels = ["p0", "p1", "p2", "p3"];
+let tab = 0;
+function showTab(i) {
+  tab = i;
+  panels.forEach((p, n) => ($(p).hidden = n !== i));
+  try { localStorage.setItem("uc-tab", String(i)); } catch {}
+  if (i === 1) { loadBt(); loadSinks(); }
+  if (i === 2) loadLinks();
+}
+$("tabs").addEventListener("change", (e) => showTab(e.target.activeTabIndex));
+
+// ---- now playing
+let st = null, dragging = false, volDragging = false;
+setIcon($("skip"), "skip"); setIcon($("stop"), "stop"); setIcon($("toggle"), "pause"); setIcon($("volIcon"), "vol");
+$("toggle").addEventListener("click", () => send({ action: st && st.now.playing ? "pause" : "resume" }));
+$("skip").addEventListener("click", () => send({ action: "skip" }));
+$("stop").addEventListener("click", () => send({ action: "stop" }));
+$("seek").addEventListener("pointerdown", () => (dragging = true));
+$("seek").addEventListener("change", (e) => { dragging = false; send({ action: "seek", pos: e.target.value }); });
+$("vol").addEventListener("pointerdown", () => (volDragging = true));
+$("vol").addEventListener("change", (e) => { volDragging = false; send({ action: "volume", vol: e.target.value }); });
+async function send(c) { try { await api("control", c); setTimeout(poll, 250); } catch (e) { toast(e.message); } }
+
+function render() {
+  const n = st.now;
+  $("device").textContent = st.device;
+  const link = $("link"); link.label = "Receiver v" + st.version;
+  $("ssh").hidden = !st.ssh.warn;
+  $("title").textContent = n.has_track ? n.title || "Playing" : "Nothing playing";
+  $("artist").textContent = n.has_track ? n.artist : "Pick this device in Monochrome (the speaker button) and press play.";
+  $("album").textContent = n.has_track ? n.album : "";
+  const cov = $("cover");
+  if (n.cover) { if (!cov.firstChild || cov.firstChild.tagName !== "IMG" || cov.firstChild.src !== n.cover) { const i = new Image(); i.alt = ""; i.src = n.cover; cov.replaceChildren(i); } }
+  else if (!cov.firstChild || cov.firstChild.tagName === "IMG") cov.replaceChildren(svg(ICON.speaker));
+  setIcon($("toggle"), n.playing ? "pause" : "play"); $("toggle").setAttribute("aria-label", n.playing ? "Pause" : "Play");
+  $("toggle").disabled = $("skip").disabled = $("stop").disabled = !n.has_track;
+  $("seek").disabled = !n.has_track || !n.dur;
+  if (!dragging) { $("seek").max = n.dur || 100; $("seek").value = Math.min(n.pos, n.dur || 100); }
+  $("pos").textContent = time(n.pos); $("dur").textContent = time(n.dur);
+  if (!volDragging) $("vol").value = n.volume;
+  const err = $("err"); err.hidden = !n.error; err.textContent = n.error || "";
+  if (!st.player_ok) { err.hidden = false; err.textContent = "No player found on this computer. Install mpv: sudo apt install mpv"; }
+  info();
+}
+function info() {
+  const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
+  $("info").replaceChildren(...rows.map(([k, v]) => { const li = document.createElement("md-list-item"); const h = document.createElement("div"); h.slot = "headline"; h.textContent = v; const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = k; li.append(h, s); return li; }));
+  const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
+}
+let pollOk = true;
+async function poll() {
+  try { st = await api("state"); render(); setLink(true); if (st.job.busy || lastJobBusy) jobUpdate(st.job); } catch (e) { setLink(false, e.message); }
+}
+function setLink(ok, msg) { const l = $("link"); if (!ok) { l.label = msg && /key/i.test(msg) ? "Locked" : "Offline"; } pollOk = ok; }
+
+// ---- bluetooth
+let lastJobBusy = false;
+function jobUpdate(j) {
+  $("scanning").hidden = !j.busy; $("scan").disabled = j.busy;
+  $("jobText").textContent = j.busy ? "Working: " + j.what + "…" : "";
+  if (lastJobBusy && !j.busy) { toast(j.message || (j.ok ? "Done." : "Did not work.")); if (tab === 1) { loadBt(); loadSinks(); } }
+  lastJobBusy = j.busy;
+}
+function btRow(d) {
+  const li = document.createElement("md-list-item");
+  const h = document.createElement("div"); h.slot = "headline"; h.textContent = d.name;
+  const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = d.connected ? "Connected" : d.paired ? "Paired" : "Not paired"; li.title = d.mac;
+  const a = document.createElement("div"); a.slot = "end"; a.className = "dev";
+  const btn = (label, color, fn) => { const b = document.createElement("md-button"); b.color = color; b.textContent = label; b.addEventListener("click", (e) => { e.stopPropagation(); fn(); }); return b; };
+  const act = (verb) => async () => { try { await api("bluetooth/" + verb, { mac: d.mac }); poll(); } catch (e) { toast(e.message); } };
+  if (d.connected) a.append(btn("Disconnect", "text", act("disconnect")));
+  else if (d.paired) a.append(btn("Connect", "tonal", act("connect")));
+  else a.append(btn("Pair", "tonal", act("pair")));
+  if (d.paired) a.append(btn("Forget", "text", act("remove")));
+  const ic = document.createElement("md-icon"); ic.slot = "start"; ic.append(svg(ICON.bt));
+  li.append(ic, h, s, a);
+  return li;
+}
+async function loadBt() {
+  try {
+    const b = await api("bluetooth");
+    $("btPower").selected = !!b.powered;
+    $("btNone").hidden = b.available && b.devices.length > 0;
+    $("btNone").textContent = b.available ? "No devices yet. Press Scan." : "Bluetooth is not available here (bluetoothctl is missing: sudo apt install bluez).";
+    $("btList").replaceChildren(...b.devices.map(btRow));
+    jobUpdate(b.job);
+  } catch (e) { toast(e.message); }
+}
+$("btPower").addEventListener("change", async (e) => { try { await api("bluetooth/power", { on: e.target.selected }); } catch (er) { toast(er.message); loadBt(); } });
+$("scan").addEventListener("click", async () => { try { await api("bluetooth/scan", {}); poll(); } catch (e) { toast(e.message); } });
+
+async function loadSinks() {
+  try {
+    const a = await api("audio");
+    $("sinkNone").hidden = a.available && a.sinks.length > 0;
+    $("sinkNone").textContent = a.available ? "No sound outputs found." : "Sound outputs could not be listed (pactl is missing; it comes with PulseAudio or PipeWire).";
+    $("sinks").replaceChildren(...a.sinks.map((s) => {
+      const li = document.createElement("md-list-item"); li.type = "button";
+      const h = document.createElement("div"); h.slot = "headline"; h.textContent = s.label;
+      const sp = document.createElement("div"); sp.slot = "supporting-text"; sp.textContent = s.name === a.default ? "In use" : s.state === "RUNNING" ? "Playing" : "Available";
+      li.append(h, sp);
+      if (s.name === a.default) { const c = document.createElement("md-icon"); c.slot = "end"; c.append(svg(ICON.check)); li.append(c); }
+      li.addEventListener("click", async () => { try { await api("audio/select", { name: s.name }); toast("Sound goes to " + s.label); loadSinks(); } catch (e) { toast(e.message); } });
+      return li;
+    }));
+  } catch (e) { toast(e.message); }
+}
+
+// ---- tv
+let tvBusy = false, tvUrl = "";
+async function loadLinks() { try { const l = await api("links"); tvUrl = location.origin + l.tv_path; $("tvLink").textContent = tvUrl; } catch (e) { toast(e.message); } }
+$("tvCopy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(tvUrl); toast("Copied."); } catch { toast("Select the address and copy it by hand."); } });
+$("tvOpen").addEventListener("click", () => { if (tvUrl) window.open(tvUrl, "_blank", "noopener"); });
+let saveTimer;
+function saveTv() {
+  tvBusy = true; clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { await api("settings", { tv: { name: $("tvName").value, layout: $("tvLayout").value, theme: $("tvTheme").value, accent: $("tvAccent").value, blur: $("tvBlur").selected, clock: $("tvClock").selected, idle: $("tvIdle").value } }); toast("Saved."); }
+    catch (e) { toast(e.message); }
+    tvBusy = false;
+  }, 500);
+}
+["tvName", "tvAccent"].forEach((i) => $(i).addEventListener("input", saveTv));
+["tvLayout", "tvTheme", "tvIdle", "tvBlur", "tvClock"].forEach((i) => $(i).addEventListener("change", saveTv));
+
+// ---- go
+let start = 0; try { start = Math.min(3, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
+customElements.whenDefined("md-tabs").then(() => { $("tabs").activeTabIndex = start; });
+showTab(start);
+poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
+setInterval(() => { if (!document.hidden && tab === 1) { loadBt(); loadSinks(); } }, 6000);
