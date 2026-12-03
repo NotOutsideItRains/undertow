@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Undertow Connect</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script type="module" src="/ui/material.js"></script>
+<script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 0 0-9 9v7a3 3 0 0 0 3 3h1v-8H5v-2a7 7 0 0 1 14 0v2h-2v8h1a3 3 0 0 0 3-3v-7a9 9 0 0 0-9-9z"/></svg>
+    <div><h1>Undertow Connect</h1><p id="device" class="sub">Connecting…</p></div></div>
+  <md-chip id="link" type="assist" label="Connecting"></md-chip>
+</header>
+
+<main>
+  <md-card id="ssh" type="filled" hidden>
+    <div class="warn">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
+      <div>
+        <strong>You started this over SSH.</strong>
+        <p>When you close the SSH window or the connection drops, this receiver is killed with it and the speaker goes quiet. Run it inside <code>tmux</code> so it keeps going:</p>
+        <pre>tmux new -s music
+python3 undertow-connect.py</pre>
+        <p>Leave with <kbd>Ctrl</kbd>+<kbd>b</kbd> then <kbd>d</kbd>, come back with <code>tmux attach -t music</code>. To start it at every boot, use <code>python3 undertow-connect.py --print-systemd</code>.</p>
+      </div>
+    </div>
+  </md-card>
+
+  <md-tabs id="tabs" active-tab-index="0" aria-label="Sections">
+    <md-tab>Now playing</md-tab>
+    <md-tab>Speakers</md-tab>
+    <md-tab>TV</md-tab>
+    <md-tab>Device</md-tab>
+  </md-tabs>
+
+  <section id="p0" class="panel">
+    <md-card type="elevated" class="np">
+      <div class="cover" id="cover"><svg viewBox="0 0 24 24" width="64" height="64" aria-hidden="true"><path fill="currentColor" d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg></div>
+      <div class="meta">
+        <h2 id="title">Nothing playing</h2>
+        <p id="artist" class="sub">Pick this device in Monochrome (the speaker button) and press play.</p>
+        <p id="album" class="sub small"></p>
+      </div>
+      <div class="seek"><span id="pos" class="time">0:00</span><md-slider id="seek" min="0" max="100" value="0" aria-label="Position"></md-slider><span id="dur" class="time">0:00</span></div>
+      <div class="buttons">
+        <md-icon-button id="toggle" color="filled" size="large" aria-label="Pause"></md-icon-button>
+        <md-icon-button id="skip" color="tonal" aria-label="Next"></md-icon-button>
+        <md-icon-button id="stop" color="outlined" aria-label="Stop"></md-icon-button>
+      </div>
+      <div class="vol"><md-icon id="volIcon"></md-icon><md-slider id="vol" min="0" max="100" value="60" labeled aria-label="Volume"></md-slider></div>
+      <p id="err" class="error" hidden></p>
+    </md-card>
+  </section>
+
+  <section id="p1" class="panel" hidden>
+    <md-card type="elevated">
+      <div class="head"><h2>Bluetooth speakers</h2><label class="row">On <md-switch id="btPower" aria-label="Bluetooth power"></md-switch></label></div>
+      <p class="sub">Put your speaker in pairing mode, press Scan, then choose it. Pairing here uses the computer's Bluetooth (<code>bluetoothctl</code>).</p>
+      <div class="actions"><md-button id="scan" color="tonal">Scan</md-button><md-progress id="scanning" type="circular" indeterminate hidden aria-label="Working"></md-progress><span id="jobText" class="sub"></span></div>
+      <md-list id="btList"></md-list>
+      <p id="btNone" class="sub" hidden></p>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Where the sound goes</h2>
+      <p class="sub">Once a speaker is connected it appears here. Choose which output this receiver plays on.</p>
+      <md-list id="sinks"></md-list>
+      <p id="sinkNone" class="sub" hidden></p>
+    </md-card>
+  </section>
+
+  <section id="p2" class="panel" hidden>
+    <md-card type="elevated">
+      <h2>TV page</h2>
+      <p class="sub">Open this address in the browser of a TV (or any screen). It shows what is playing, and nothing else: it cannot control anything.</p>
+      <div class="linkbox"><code id="tvLink"></code></div>
+      <div class="actions"><md-button id="tvCopy" color="filled">Copy address</md-button><md-button id="tvOpen" color="tonal">Open</md-button></div>
+    </md-card>
+    <md-card type="elevated">
+      <h2>How it looks</h2>
+      <div class="form">
+        <md-text-field id="tvName" label="Screen title (optional)" maxlength="60"></md-text-field>
+        <md-select id="tvLayout" label="Layout"><md-select-option value="big"><div slot="headline">Big cover</div></md-select-option><md-select-option value="split"><div slot="headline">Cover and text side by side</div></md-select-option><md-select-option value="minimal"><div slot="headline">Text only</div></md-select-option></md-select>
+        <md-select id="tvTheme" label="Colors"><md-select-option value="dark"><div slot="headline">Dark</div></md-select-option><md-select-option value="light"><div slot="headline">Light</div></md-select-option><md-select-option value="cover"><div slot="headline">Follow the cover</div></md-select-option></md-select>
+        <label class="row spread">Accent color <input id="tvAccent" type="color" value="#7aa2ff" aria-label="Accent color"></label>
+        <label class="row spread">Blurred cover as background <md-switch id="tvBlur"></md-switch></label>
+        <label class="row spread">Show the clock <md-switch id="tvClock"></md-switch></label>
+        <md-select id="tvIdle" label="When nothing is playing"><md-select-option value="clock"><div slot="headline">Show the clock</div></md-select-option><md-select-option value="logo"><div slot="headline">Show the name</div></md-select-option><md-select-option value="blank"><div slot="headline">Black screen</div></md-select-option></md-select>
+      </div>
+    </md-card>
+  </section>
+
+  <section id="p3" class="panel" hidden>
+    <md-card type="elevated">
+      <h2>This receiver</h2>
+      <md-list id="info"></md-list>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Keep it running</h2>
+      <p class="sub">A receiver started in a terminal stops when that terminal closes. Two good ways to keep it:</p>
+      <h3>tmux (quick)</h3>
+      <pre>tmux new -s music
+python3 undertow-connect.py</pre>
+      <p class="sub small">Leave with Ctrl+b then d. Come back with <code>tmux attach -t music</code>.</p>
+      <h3>systemd (starts at boot)</h3>
+      <pre>mkdir -p ~/.config/systemd/user
+python3 undertow-connect.py --print-systemd > ~/.config/systemd/user/undertow-connect.service
+systemctl --user daemon-reload
+systemctl --user enable --now undertow-connect
+sudo loginctl enable-linger $USER</pre>
+    </md-card>
+  </section>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

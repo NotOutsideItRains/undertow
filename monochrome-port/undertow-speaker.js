@@ -1,4 +1,4 @@
-// Undertow: Monochrome Connect in Monochrome, the way Spotify Connect works: the speaker button picks where the song plays. A target is
+// Undertow: Undertow Connect in Monochrome, the way Spotify Connect works: the speaker button picks where the song plays. A target is
 //   - this device (the default),
 //   - the server's own speakers (its sound card), for the people an admin allowed (the first player has the same), or
 //   - one of YOUR Connect devices: a Raspberry Pi with a Bluetooth speaker running connect/agent.py, or a web page open on another screen (/connect).
@@ -53,6 +53,8 @@
   };
   const text = (sel) => document.querySelector(sel)?.textContent?.trim() || "";
   const label = () => [text(".now-playing-bar .artist"), text(".now-playing-bar .title")].filter(Boolean).join(" - ").slice(0, 120);
+  const coverUrl = () => { const u = document.querySelector(".now-playing-bar .cover")?.currentSrc || ""; return /^https:\/\//.test(u) ? u : ""; }; // the picture of the song, for screens that show it
+  const about = () => ({ song: text(".now-playing-bar .title").slice(0, 120), artist: text(".now-playing-bar .artist").slice(0, 120), album: text(".now-playing-bar .album").slice(0, 120), cover: coverUrl() });
 
   // ---- a little message (Monochrome's own toast is not reachable from here) ----
   let toastEl = null, toastTimer = 0;
@@ -85,7 +87,7 @@
     audio.muted = true;
     const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
     loading(true);
-    const s = await send({ action: "play", id: t.id, q: t.q, dur, title: label(), pos });
+    const s = await send({ action: "play", id: t.id, q: t.q, dur, title: label(), ...about(), pos });
     if (my === S.track) { loading(false); if (s) { S.id = t.id; S.ended = s === true ? null : s.ended; } } // a Connect device tells its counter with its first report
   };
   const apply = (s) => {
@@ -225,7 +227,7 @@
   const closeDialog = () => { dlg?.remove(); dlg = null; };
   function openDialog() {
     closeDialog();
-    const cmd = `curl -fsSL ${location.origin}/__off/connect/agent.py -o monochrome-connect.py\npython3 monochrome-connect.py --server ${location.origin} --name "Living room"`;
+    const cmd = `curl -fsSL ${location.origin}/__off/connect/agent.py -o undertow-connect.py\npython3 undertow-connect.py --server ${location.origin} --name "Living room"`;
     const code = el("input", { type: "text", maxlength: "12", autocomplete: "off", placeholder: "ABCD-EFGH", "aria-label": "Pairing code", style: "text-transform:uppercase;letter-spacing:.08em;font-size:1.1rem" });
     const nm = el("input", { type: "text", maxlength: "40", autocomplete: "off", placeholder: "Living room", "aria-label": "Name" });
     const bad = el("div", { class: "bad", role: "alert" });

@@ -1,4 +1,4 @@
-// Monochrome Connect, the web receiver (/connect): this page plays what Monochrome tells it to, so a phone, a laptop or a TV browser becomes a device.
+// Undertow Connect, the web receiver (/connect): this page plays what Monochrome tells it to, so a phone, a laptop or a TV browser becomes a device.
 // It behaves like the Raspberry Pi program (connect/agent.py): it holds a request open for the next command, plays the song address it is given and reports
 // what it is doing about once a second. It keeps its own token (not your sign-in) once it is registered.
 (() => {

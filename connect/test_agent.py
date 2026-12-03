@@ -1,12 +1,16 @@
-"""Tests for the Monochrome Connect receiver (agent.py): the player's bookkeeping, and that what the server says never runs as a command.
+"""Tests for the Undertow Connect receiver (agent.py): the player's bookkeeping, and that what the server says never runs as a command.
 Run from the repository root:  python3 -m unittest discover -s connect -v
 No network, no sound: the "player" is a few shell commands."""
+import http.client
 import importlib.util
+import json
 import os
 import shutil
+import stat
 import tempfile
 import time
 import unittest
+from queue import Queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = "http://srv.test"
@@ -14,7 +18,7 @@ URL = SERVER + "/__off/connect/audio/123?d=abc&q=HI_RES&e=1&s=x"
 
 
 def load_agent(config_dir):
-    os.environ["MC_CONFIG_DIR"] = config_dir  # read when the module loads
+    os.environ["UC_CONFIG_DIR"] = config_dir  # read when the module loads
     spec = importlib.util.spec_from_file_location("agent", os.path.join(HERE, "agent.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -87,8 +91,8 @@ class PlayerTests(unittest.TestCase):
         os.remove(self.out)
         self.p.command({"action": "resume"})
         self.assertEqual(float(self.wait_for(self.out)), round(at, 2))  # it starts again at that second
+        os.remove(self.out)  # before the command: the restarted player writes it again straight away
         self.p.command({"action": "seek", "pos": 55})
-        os.remove(self.out)
         self.assertEqual(float(self.wait_for(self.out)), 55.0)
         self.p.command({"action": "pause"})
         self.p.command({"action": "seek", "pos": 70})  # paused: only the place moves
@@ -145,6 +149,238 @@ class PlayerTests(unittest.TestCase):
         os.remove(self.out)
         self.p.command({"action": "play", "id": "2", "url": URL, "pos": 0, "dur": 100})
         self.assertEqual(self.wait_for(self.out), "two")
+
+    def test_both_name_styles_reach_the_command(self):
+        self.commands(f"printf '%s|%s|%s|%s' \"$UC_POS\" \"$MC_POS\" \"$UC_ARTIST\" \"$MC_ALBUM\" > '{self.out}'; sleep 5")
+        self.p.command({"action": "play", "id": "1", "url": URL, "pos": 3, "dur": 100, "artist": "A", "album": "B"})
+        self.assertEqual(self.wait_for(self.out), "3.00|3.00|A|B")
+
+    def test_skip_counts_as_the_song_ending(self):
+        self.commands("sleep 30")
+        self.p.command({"action": "play", "id": "1", "url": URL, "pos": 0, "dur": 100})
+        proc = self.p.proc
+        self.p.command({"action": "skip"})
+        proc.wait(timeout=3)
+        self.assertEqual(self.p.ended, 1)
+        self.assertFalse(self.p.playing)
+        self.assertEqual(self.p.state()["ended"], 1)
+
+    def test_song_details_are_kept_and_covers_must_be_https(self):
+        self.commands("sleep 30")
+        self.p.command({"action": "play", "id": "1", "url": URL, "pos": 0, "dur": 100, "song": "S", "artist": "A", "album": "B", "cover": "https://img.test/c.jpg"})
+        a = self.p.about()
+        self.assertEqual((a["title"], a["artist"], a["album"], a["cover"]), ("S", "A", "B", "https://img.test/c.jpg"))
+        for bad in ("http://img.test/c.jpg", "javascript:alert(1)", "https://x.test/a\"onerror=1", "https://x.test/a b", "data:image/png;base64,AA"):
+            self.p.command({"action": "play", "id": "2", "url": URL, "pos": 0, "dur": 100, "cover": bad})
+            self.assertEqual(self.p.about()["cover"], "", bad)
+
+
+class SshTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = load_agent(tempfile.mkdtemp(prefix="uctest-"))
+
+    def test_detects_ssh_and_whether_it_will_survive(self):
+        f = self.agent.ssh_info
+        self.assertEqual(f({}), {"ssh": False, "persistent": False, "warn": False})
+        self.assertTrue(f({"SSH_CONNECTION": "1 2 3 4"})["warn"])
+        self.assertTrue(f({"SSH_TTY": "/dev/pts/0"})["warn"])
+        self.assertFalse(f({"SSH_CONNECTION": "x", "TMUX": "/tmp/tmux-0/default,1,0"})["warn"])
+        self.assertFalse(f({"SSH_CLIENT": "x", "STY": "123.pts"})["warn"])
+        self.assertFalse(f({"SSH_CLIENT": "x", "INVOCATION_ID": "abc"})["warn"])  # started by systemd
+
+
+class WebTests(unittest.TestCase):
+    """The web page: keys, the headers that keep other websites out, what the buttons can and cannot do. Bluetooth and sound are fake programs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="ucweb-")
+        cls.bin = os.path.join(cls.dir, "bin")
+        os.makedirs(cls.bin)
+        cls.log = os.path.join(cls.dir, "fake.log")
+        for name, body in {
+            "bluetoothctl": """#!/bin/sh
+case "$1" in
+  devices) echo "Device AA:BB:CC:DD:EE:01 JBL Flip"; echo "Device AA:BB:CC:DD:EE:02 Kitchen";;
+  info) case "$2" in AA:BB:CC:DD:EE:01) printf 'Name: JBL Flip\n\tIcon: audio-card\n\tPaired: yes\n\tTrusted: yes\n\tConnected: yes\n';; *) printf 'Name: Kitchen\n\tPaired: no\n\tConnected: no\n';; esac;;
+  show) printf 'Powered: yes\n';;
+  *) echo "$@" >> "$UC_FAKE_LOG";;
+esac
+""",
+            "pactl": """#!/bin/sh
+case "$*" in
+  "-f json list sinks") echo '[{"name":"hdmi","description":"HDMI","state":"SUSPENDED"},{"name":"bluez_sink.1","description":"JBL","state":"RUNNING"}]';;
+  "get-default-sink") echo hdmi;;
+  "list short sink-inputs") printf '7\t1\t2\tmpv\n';;
+  *) echo "pactl $*" >> "$UC_FAKE_LOG";;
+esac
+""",
+        }.items():
+            p = os.path.join(cls.bin, name)
+            with open(p, "w") as f:
+                f.write(body)
+            os.chmod(p, 0o755)
+        os.environ["PATH"] = cls.bin + os.pathsep + os.environ["PATH"]
+        os.environ["UC_FAKE_LOG"] = cls.log
+        cls.agent = load_agent(os.path.join(cls.dir, "cfg"))
+        cls.player = cls.agent.Player(SERVER)
+        cls.cmds = Queue()
+        cls.web = cls.agent.Web({"player": cls.player, "cmds": cls.cmds, "dev": {"name": "Living room", "server": SERVER}}, "127.0.0.1", 0)
+        cls.web.start()
+        cls.port = cls.web.port
+        cls.access = cls.web.settings["access"]
+        cls.display = cls.web.settings["display"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.web.stop()
+        cls.player.kill()
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def req(self, method, path, body=None, headers=None, cookie=True, host=None):
+        h = dict(headers or {})
+        if cookie:
+            h.setdefault("Cookie", "uc_key=" + self.access)
+        if host:
+            h["Host"] = host
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = json.dumps(body) if body is not None else None
+        if data:
+            h.setdefault("Content-Type", "application/json")
+        c.request(method, path, data, h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        try:
+            return r.status, json.loads(raw), r
+        except ValueError:
+            return r.status, raw, r
+
+    def post(self, path, body, **kw):
+        return self.req("POST", path, body, headers={"X-UC": "1", **kw.pop("headers", {})}, **kw)
+
+    def test_keys_files_are_private_and_long(self):
+        mode = stat.S_IMODE(os.stat(self.agent.WEB_FILE).st_mode)
+        self.assertEqual(mode, 0o600)
+        self.assertGreaterEqual(len(self.access), 30)
+        self.assertNotEqual(self.access, self.display)
+
+    def test_pages_need_the_key(self):
+        self.assertEqual(self.req("GET", "/api/state", cookie=False)[0], 401)
+        self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": "uc_key=wrong"}, cookie=False)[0], 401)
+        self.assertEqual(self.req("GET", "/", cookie=False)[0], 401)
+        self.assertEqual(self.req("GET", "/tv", cookie=False)[0], 401)
+        s, _, r = self.req("GET", "/api/state")
+        self.assertEqual(s, 200)
+
+    def test_the_address_with_the_key_sets_a_cookie_and_drops_the_key(self):
+        s, _, r = self.req("GET", "/?key=" + self.access, cookie=False)
+        self.assertEqual(s, 302)
+        self.assertEqual(r.getheader("Location"), "/")
+        c = r.getheader("Set-Cookie")
+        self.assertIn("HttpOnly", c)
+        self.assertIn("SameSite=Strict", c)
+
+    def test_the_tv_key_only_shows_what_is_playing(self):
+        h = {"X-UC-Display": self.display}
+        s, j, _ = self.req("GET", "/api/display", headers=h, cookie=False)
+        self.assertEqual(s, 200)
+        self.assertEqual(j["device"], "Living room")
+        self.assertNotIn("server", json.dumps(j))
+        for p in ("/api/state", "/api/bluetooth", "/api/audio", "/api/links"):
+            self.assertEqual(self.req("GET", p, headers=h, cookie=False)[0], 401, p)
+        self.assertEqual(self.req("POST", "/api/control", {"action": "stop"}, headers={**h, "X-UC": "1"}, cookie=False)[0], 401)
+        self.assertEqual(self.req("GET", "/api/display", headers={"X-UC-Display": self.access[:-1] + "x"}, cookie=False)[0], 401)
+
+    def test_a_website_elsewhere_cannot_drive_it(self):
+        self.assertEqual(self.post("/api/control", {"action": "stop"}, headers={"Origin": "http://evil.test"})[0], 403)
+        s, _, _ = self.req("POST", "/api/control", {"action": "stop"})  # no custom header
+        self.assertEqual(s, 403)
+        self.assertEqual(self.req("GET", "/api/state", host="evil.example.com")[0], 421)  # DNS rebinding
+        self.assertEqual(self.req("GET", "/api/state", host="localhost:1")[0], 200)
+
+    def test_security_headers(self):
+        _, _, r = self.req("GET", "/api/state")
+        self.assertIn("script-src 'self'", r.getheader("Content-Security-Policy"))
+        self.assertIn("frame-ancestors 'none'", r.getheader("Content-Security-Policy"))
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_controls_go_to_the_player_and_junk_is_refused(self):
+        while not self.cmds.empty():
+            self.cmds.get()
+        self.assertEqual(self.post("/api/control", {"action": "seek", "pos": "40"})[0], 200)
+        self.assertEqual(self.post("/api/control", {"action": "volume", "vol": 500})[0], 200)
+        self.assertEqual(self.post("/api/control", {"action": "skip"})[0], 200)
+        got = [self.cmds.get_nowait() for _ in range(3)]
+        self.assertEqual(got, [{"action": "seek", "pos": 40.0}, {"action": "volume", "vol": 100.0}, {"action": "skip"}])
+        for bad in ({"action": "play", "url": "http://evil"}, {"action": "rm -rf"}, {}):
+            self.assertEqual(self.post("/api/control", bad)[0], 400)
+        self.assertTrue(self.cmds.empty())  # a page cannot make it play an address
+
+    def test_wrong_keys_are_slowed_down(self):
+        codes = [self.req("GET", "/api/state", headers={"Cookie": "uc_key=bad"}, cookie=False, host="127.0.0.1")[0] for _ in range(14)]
+        self.assertIn(429, codes)
+        self.web.fails.clear()
+
+    def test_bluetooth_list_and_actions_use_only_a_valid_address(self):
+        s, j, _ = self.req("GET", "/api/bluetooth")
+        self.assertEqual(s, 200)
+        self.assertTrue(j["powered"])
+        names = {d["mac"]: d for d in j["devices"]}
+        self.assertTrue(names["AA:BB:CC:DD:EE:01"]["connected"])
+        self.assertFalse(names["AA:BB:CC:DD:EE:02"]["paired"])
+        for mac in ("x; touch /tmp/pwned", "AA:BB:CC:DD:EE", "$(id)", "-h", ""):
+            self.assertEqual(self.post("/api/bluetooth/pair", {"mac": mac})[0], 400, mac)
+        self.assertEqual(self.post("/api/bluetooth/format", {"mac": "AA:BB:CC:DD:EE:01"})[0], 400)
+        self.assertFalse(os.path.exists("/tmp/pwned"))
+        open(self.log, "w").close()
+        s, j, _ = self.post("/api/bluetooth/pair", {"mac": "aa:bb:cc:dd:ee:02"})
+        self.assertTrue(j["started"])
+        end = time.time() + 5
+        while time.time() < end and self.web.bt.snapshot()["busy"]:
+            time.sleep(0.05)
+        self.assertEqual(self.web.bt.snapshot()["ok"], True)
+        self.assertEqual(open(self.log).read().split("\n")[:3], ["pair AA:BB:CC:DD:EE:02", "trust AA:BB:CC:DD:EE:02", "connect AA:BB:CC:DD:EE:02"])
+
+    def test_sound_output_must_be_one_that_exists(self):
+        s, j, _ = self.req("GET", "/api/audio")
+        self.assertEqual([x["name"] for x in j["sinks"]], ["hdmi", "bluez_sink.1"])
+        self.assertEqual(j["default"], "hdmi")
+        self.assertEqual(self.post("/api/audio/select", {"name": "nope"})[0], 400)
+        self.assertEqual(self.post("/api/audio/select", {"name": "x; id"})[0], 400)
+        open(self.log, "w").close()
+        self.assertEqual(self.post("/api/audio/select", {"name": "bluez_sink.1"})[0], 200)
+        lines = open(self.log).read().split("\n")
+        self.assertIn("pactl set-default-sink bluez_sink.1", lines)
+        self.assertIn("pactl move-sink-input 7 bluez_sink.1", lines)  # what is playing moves too
+
+    def test_tv_settings_are_checked_and_saved(self):
+        s, j, _ = self.post("/api/settings", {"tv": {"name": "Den <b>", "layout": "split", "accent": "#112233", "theme": "evil", "blur": False, "clock": "yes", "idle": "blank"}})
+        self.assertEqual(s, 200)
+        t = j["tv"]
+        self.assertEqual((t["layout"], t["accent"], t["blur"], t["idle"]), ("split", "#112233", False, "blank"))
+        self.assertEqual(t["theme"], "dark")  # unknown value ignored
+        self.assertNotIn("<", t["name"])
+        self.assertIs(t["clock"], True)  # not a boolean: kept
+        self.assertEqual(self.post("/api/settings", {"tv": {"accent": "url(javascript:1)"}})[1]["tv"]["accent"], "#112233")
+        again = self.agent.load_web()
+        self.assertEqual(again["tv"]["layout"], "split")  # survives a restart
+        self.assertEqual(again["access"], self.access)
+
+    def test_pages_are_served_from_the_ui_folder_and_nothing_else(self):
+        d = os.path.join(self.dir, "ui")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "index.html"), "w") as f:
+            f.write("<h1>hi</h1>")
+        os.environ["UC_UI_DIR"] = d
+        try:
+            s, body, r = self.req("GET", "/ui/index.html", cookie=False)
+            self.assertEqual((s, body), (200, b"<h1>hi</h1>"))
+            self.assertTrue(r.getheader("Content-Type").startswith("text/html"))
+            for p in ("/ui/../device.json", "/ui/%2e%2e/device.json", "/ui/web.json", "/ui//etc/passwd"):
+                self.assertIn(self.req("GET", p, cookie=False)[0], (404, 421), p)
+        finally:
+            del os.environ["UC_UI_DIR"]
 
 
 if __name__ == "__main__":
