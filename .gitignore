@@ -31,7 +31,11 @@ am-test/
 
 # build output you can regenerate
 rpc-app/dist/
+rpc-app/build/
 
 # rebuilt by rpc-app/build.sh
 downloads/UndertowRPC-*
 downloads/undertow-rpc-*
+
+# local handoff notes (names the server login), not published
+HANDOFF.md
