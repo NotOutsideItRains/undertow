@@ -54,7 +54,7 @@ docker compose logs undertow         # shows the first-run setup code
 docker exec undertow cat /data/.setup-code
 ```
 
-Or without compose: `docker run -d -p 7000:7000 -v undertow-data:/data ghcr.io/notoutsideitrains/undertow:latest`. Everything that changes (users, TIDAL logins, caches) is in `/data`, so keep that volume; the image itself can be thrown away and replaced to update (`docker compose pull && docker compose up -d`). The settings below (`PUBLIC_URL`, `PLAYER_HOST` and so on) are environment variables in `docker-compose.yml`. To build it yourself, use `build: .` in the compose file or `docker build -t undertow .`. A tag like `v1.2.3` publishes `:1.2.3` and `:latest` (`.github/workflows/docker.yml`); pushes to `main` publish `:edge`. yt-dlp is pinned in `tools/venv-requirements.txt` and changes with a new image.
+Or without compose: `docker run -d -p 7000:7000 -v undertow-data:/data ghcr.io/notoutsideitrains/undertow:latest`. Everything that changes (users, TIDAL logins, caches) is in `/data`, so keep that volume; the image itself can be thrown away and replaced to update (`docker compose pull && docker compose up -d`). The settings below (`PUBLIC_URL`, `PLAYER_HOST` and so on) are environment variables in `docker-compose.yml`. To build it yourself, use `build: .` in the compose file or `docker build -t undertow .`. Every push to `main` publishes `:latest`, and a tag like `v1.2.3` also publishes `:1.2.3` and `:1.2` for pinning (`.github/workflows/docker.yml`). yt-dlp is pinned in `tools/venv-requirements.txt` and changes with a new image.
 
 **Run it all the time (systemd).** Save this as `/etc/systemd/system/undertow.service` (change the path and user):
 
