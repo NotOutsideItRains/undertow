@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -28,8 +27,9 @@ const (
 	escBig      = "\x1d!\x11\x1bE\x01"
 	escNormal   = "\x1d!\x00\x1bE\x00"
 	escBold     = "\x1bE\x01"
-	escCut      = "\x1dV\x42\x03" // feed a little, then cut
-	defaultCols = 42              // an 80 mm printer, font A
+	escFeed     = "\x1bd\x06"  // feed 6 lines
+	escCut      = "\x1dVA\x00" // full cut (the printer feeds to the blade first)
+	defaultCols = 42           // an 80 mm printer, font A
 )
 
 type LyricLine struct {
@@ -75,7 +75,7 @@ func NewPrinter(device string, cols int, fetch func(Presence) (*Lyrics, error), 
 		cols = defaultCols
 	}
 	return &Printer{
-		open:  func() (io.WriteCloser, error) { return os.OpenFile(device, os.O_WRONLY|os.O_APPEND, 0) },
+		open:  func() (io.WriteCloser, error) { return openDevice(device) },
 		cols:  cols,
 		fetch: fetch,
 		async: true,
@@ -276,7 +276,12 @@ func (p *Printer) printLines(est float64) {
 
 func (p *Printer) finish(marker string) {
 	p.cur = nil
-	p.emit("\n" + escCenter + escBold + marker + "\n" + escNormal + escLeft + "\n\n" + escCut) // two blank lines first, so the text is out past the blade
+	p.emit("\n" + escCenter + escBold + marker + "\n" + escNormal + escLeft + escFeed)
+	if p.w != nil { // the cut goes in a write of its own, on a fresh handle
+		p.w.Close()
+		p.w = nil
+	}
+	p.emit(escCut)
 }
 
 // emit sends bytes to the printer; if it can't be reached it says so once and tries again on the next write.
@@ -312,9 +317,13 @@ func (p *Printer) Test() error {
 	if err != nil {
 		return err
 	}
-	defer w.Close()
 	p.w = w
-	defer func() { p.w = nil }()
+	defer func() {
+		if p.w != nil {
+			p.w.Close()
+			p.w = nil
+		}
+	}()
 	p.emit(escInit + escCenter + escBig + "Undertow\n" + escNormal + "lyrics printer test\n" + strings.Repeat("-", p.cols) + "\n" + escLeft)
 	p.emit(string(encode("Romanian letters: ă â î ș ț Ă Â Î Ș Ț")) + "\n")
 	p.finish("[TEST]")
