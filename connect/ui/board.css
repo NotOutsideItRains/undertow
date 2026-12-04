@@ -1,0 +1,27 @@
+/* The idle board. Each widget is its own size container, so text scales with the widget (cqmin) and the fallback is the screen (vmin). */
+:root{--sun:#ffc83d;--moon:#cfd8ff;--cloud:#9aa4b5}
+:root[data-theme=light]{--cloud:#6d7789;--moon:#5c6bc0}
+#board{position:fixed;inset:0;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));gap:1.6vmin;padding:4vmin;z-index:1}
+.bw{container-type:size;min-width:0;min-height:0;border-radius:2.4vmin;background:var(--glass);backdrop-filter:none;display:grid;place-items:center;padding:1.6vmin;overflow:hidden;text-align:center}
+.bw>div{width:100%}
+.ctime{--ch:7;font-size:14vmin;font-size:min(calc(96cqw / (var(--ch) * .56)),52cqh);font-weight:200;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cdate{font-size:3vmin;font-size:max(12px,min(7cqw,14cqh));color:var(--accent);margin-top:2cqh}
+.textw{overflow-wrap:anywhere;line-height:1.2}
+.textw.s1{font-size:3vmin;font-size:max(14px,min(8cqw,30cqh))}
+.textw.s2{font-size:5vmin;font-size:max(18px,min(13cqw,42cqh))}
+.textw.s3{font-size:8vmin;font-size:max(24px,min(20cqw,60cqh))}
+.weatherw{display:grid;gap:1.2cqh;justify-items:center}
+.wtop{display:flex;align-items:center;justify-content:center;gap:4cqw}
+.wicon{width:22vmin;width:min(30cqw,32cqh);height:auto;color:var(--fg)}
+.wtemp{font-size:14vmin;font-size:min(28cqw,34cqh);font-weight:200;line-height:1;font-variant-numeric:tabular-nums}
+.wlabel{font-size:4vmin;font-size:max(14px,min(9cqw,10cqh))}
+.wplace{font-size:2.6vmin;font-size:max(12px,min(6cqw,7cqh));color:var(--accent)}
+.wmore{font-size:2.2vmin;font-size:max(11px,min(4.6cqw,5.5cqh));color:var(--dim)}
+.wmsg{font-size:2.4vmin;font-size:max(12px,min(6cqw,8cqh));color:var(--dim)}
+.forecastw{display:grid;gap:1.4cqh}
+.fday{display:grid;grid-template-columns:3.2em 1.8em 3em 3em;justify-content:center;align-items:center;gap:1.2cqw;font-size:3vmin;font-size:max(12px,min(7cqw,9cqh));text-align:left}
+.fday .wicon{width:1.6em}
+.fname{color:var(--dim)}
+.fhi{text-align:right;font-variant-numeric:tabular-nums}
+.flo{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+#board[hidden]{display:none}

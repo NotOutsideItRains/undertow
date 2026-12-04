@@ -23,7 +23,9 @@
     const playing = n.has_track;
     $("clock").hidden = !t.clock || !playing;
     $("clock").textContent = clock();
-    $("now").hidden = !playing; $("idle").hidden = playing;
+    const board = !playing && t.idle === "board" && d.board && window.UCBoard;
+    $("now").hidden = !playing; $("idle").hidden = playing || !!board; $("board").hidden = !board;
+    if (board) window.UCBoard.update($("board"), d);
     $("off").style.display = !playing && t.idle === "blank" ? "block" : "none";
     if (!playing) {
       $("idleClock").textContent = t.idle === "clock" ? clock() : "";

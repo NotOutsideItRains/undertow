@@ -56,6 +56,16 @@ TV page:       http://192.168.1.50:8765/tv?key=...
 - It can control playback, Bluetooth, the sound output and the TV look. It cannot change `commands.ini` or run anything you did not write there. Pages from other websites cannot drive it (header, origin and host checks), and wrong keys are slowed down.
 - The page files come from your Undertow (`/__off/connect/ui/`), are cached next to the pairing, and a `ui` folder next to the script (a clone of this repository) is used first. If the receiver has not been able to download them yet, the page says so.
 
+## 4b. The idle board: weather and more on the TV page
+
+By default the TV page shows a clock when nothing is playing. Turn on the **Board** tab's switch (or pick "Show the board" under **TV**, "When nothing is playing") and it shows widgets instead. When music starts the cover takes over, and the board comes back when it stops.
+
+- **Layout:** pick a preset (clock and weather, big clock, weather first, dashboard) and change it however you like: drag a widget to move it, drag its corner to resize it, click it to change its options, add or remove widgets. The screen is a grid of 12 by 8 cells.
+- **Widgets in this version:** clock (with date, seconds, 24-hour), text, weather, and a 5-day forecast.
+- **Weather from Open-Meteo** (free, no account): type your city, pick it from the list and answer "Is this the right place?". Only the coordinates are sent to Open-Meteo. Celsius or Fahrenheit.
+- **Weather from Home Assistant:** give the address (like `http://homeassistant.local:8123`) and a long-lived access token (your Home Assistant profile, Security), press **Find my entities**, and pick a weather entity or a temperature sensor. The token is stored in `web.json` on the receiver (readable only by you) and is never sent to a page again.
+- The receiver does all the fetching (at most every 10 minutes, and only while the board is on screen with a weather widget); the TV page only talks to the receiver. Only the control key can change any of this, and only `http` and `https` addresses with small answers are fetched.
+
 ## 5. Groups: several receivers playing together
 
 In Monochrome's speaker menu choose **Make a group…**, name it and tick two or more of your devices (a Pi in the kitchen and one in the living room, say). A group is picked like a device, and every member plays the same song at the same moment.

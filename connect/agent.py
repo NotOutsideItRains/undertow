@@ -53,7 +53,7 @@ WEB_FILE = os.path.join(CONFIG_DIR, "web.json")
 CACHE_DIR = os.path.join(CONFIG_DIR, "cache")  # songs downloaded ahead of a shared start
 UI_CACHE = os.path.join(CONFIG_DIR, "ui")
 WEB_PORT = 8765
-UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "material.js")  # the web pages, served by your Undertow and cached here
+UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "board.js", "board.css", "boardedit.js", "material.js")  # the web pages, served by your Undertow and cached here
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SINK_RE = re.compile(r"^[A-Za-z0-9_.:+\-]{1,200}$")
 
@@ -1790,9 +1790,215 @@ def clean_tv(d, base):
     for k in ("blur", "clock"):
         if isinstance(d.get(k), bool):
             out[k] = d[k]
-    if d.get("idle") in ("clock", "blank", "logo"):
+    if d.get("idle") in ("clock", "blank", "logo", "board"):
         out["idle"] = d["idle"]
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- the idle board (widgets on the TV page)
+# The Pi fetches everything the widgets show; the TV page only ever talks to this receiver. Addresses come from the owner (control page, key needed).
+BOARD_COLS, BOARD_ROWS = 12, 8
+WIDGET_TYPES = ("clock", "text", "weather", "forecast")
+BOARD_DEFAULTS = {
+    "widgets": [
+        {"id": "w1", "type": "clock", "x": 0, "y": 0, "w": 7, "h": 8, "opt": {"seconds": False, "h24": False, "date": True}},
+        {"id": "w2", "type": "weather", "x": 7, "y": 0, "w": 5, "h": 8, "opt": {}},
+    ],
+    "weather": {"source": "open-meteo", "place": "", "lat": None, "lon": None, "unit": "c", "ha_url": "", "ha_entity": ""},
+}
+HTTP_LIMIT = 1_000_000
+
+
+def http_json(url, headers=None, timeout=8, limit=HTTP_LIMIT):
+    """GET a web address and parse the JSON. http(s) only, small answers only, never waits long."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("Only http and https addresses work.")
+    req = urllib.request.Request(url, headers={"User-Agent": f"undertow-connect/{VERSION}", "Accept": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("The answer was too big.")
+    return json.loads(data)
+
+
+def clean_int(v, lo, hi, default=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return lo if default is None else default
+    return max(lo, min(hi, int(v)))
+
+
+def clean_board(d, base):
+    out = json.loads(json.dumps(base))
+    if not isinstance(d, dict):
+        return out
+    if isinstance(d.get("widgets"), list):
+        ws, seen = [], set()
+        for w in d["widgets"][:12]:
+            if not isinstance(w, dict) or w.get("type") not in WIDGET_TYPES:
+                continue
+            wid = re.sub(r"[^a-z0-9]", "", str(w.get("id", "")).lower())[:12] or "w" + secrets.token_hex(3)
+            if wid in seen:
+                wid += secrets.token_hex(2)
+            seen.add(wid)
+            x, y = clean_int(w.get("x"), 0, BOARD_COLS - 1), clean_int(w.get("y"), 0, BOARD_ROWS - 1)
+            o = w.get("opt") if isinstance(w.get("opt"), dict) else {}
+            opt = {}
+            if w["type"] == "clock":
+                opt = {"seconds": o.get("seconds") is True, "h24": o.get("h24") is True, "date": o.get("date") is not False}
+            elif w["type"] == "text":
+                opt = {"text": re.sub(r"[\x00-\x1f<>]", "", str(o.get("text", "")))[:200], "size": clean_int(o.get("size"), 1, 3, 2)}
+            elif w["type"] == "forecast":
+                opt = {"days": clean_int(o.get("days"), 2, 5, 5)}
+            ws.append({"id": wid, "type": w["type"], "x": x, "y": y, "w": clean_int(w.get("w"), 1, BOARD_COLS - x, 3), "h": clean_int(w.get("h"), 1, BOARD_ROWS - y, 3), "opt": opt})
+        out["widgets"] = ws
+    wc = d.get("weather")
+    if isinstance(wc, dict):
+        o = out["weather"]
+        if wc.get("source") in ("open-meteo", "homeassistant"):
+            o["source"] = wc["source"]
+        if wc.get("unit") in ("c", "f"):
+            o["unit"] = wc["unit"]
+        if isinstance(wc.get("place"), str):
+            o["place"] = re.sub(r"[\x00-\x1f<>]", "", wc["place"])[:80]
+        for k, lim in (("lat", 90), ("lon", 180)):
+            v = wc.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= lim:
+                o[k] = round(float(v), 4)
+        if isinstance(wc.get("ha_url"), str):
+            u = wc["ha_url"].strip().rstrip("/")[:200]
+            sp = urllib.parse.urlsplit(u)
+            if u == "" or (sp.scheme in ("http", "https") and sp.netloc):
+                o["ha_url"] = u
+        if isinstance(wc.get("ha_entity"), str) and (wc["ha_entity"] == "" or re.fullmatch(r"[a-z_]+\.[a-z0-9_]{1,80}", wc["ha_entity"])):
+            o["ha_entity"] = wc["ha_entity"]
+    return out
+
+
+WMO = {0: ("clear", "Clear"), 1: ("clear", "Mostly clear"), 2: ("partly", "Partly cloudy"), 3: ("cloudy", "Overcast"), 45: ("fog", "Fog"), 48: ("fog", "Fog"),
+       51: ("drizzle", "Light drizzle"), 53: ("drizzle", "Drizzle"), 55: ("drizzle", "Heavy drizzle"), 56: ("drizzle", "Freezing drizzle"), 57: ("drizzle", "Freezing drizzle"),
+       61: ("rain", "Light rain"), 63: ("rain", "Rain"), 65: ("rain", "Heavy rain"), 66: ("rain", "Freezing rain"), 67: ("rain", "Freezing rain"),
+       71: ("snow", "Light snow"), 73: ("snow", "Snow"), 75: ("snow", "Heavy snow"), 77: ("snow", "Snow grains"),
+       80: ("rain", "Showers"), 81: ("rain", "Showers"), 82: ("rain", "Heavy showers"), 85: ("snow", "Snow showers"), 86: ("snow", "Snow showers"),
+       95: ("thunder", "Thunderstorm"), 96: ("thunder", "Thunderstorm with hail"), 99: ("thunder", "Thunderstorm with hail")}
+HA_COND = {"sunny": ("clear", "Sunny"), "clear-night": ("clear", "Clear"), "partlycloudy": ("partly", "Partly cloudy"), "cloudy": ("cloudy", "Cloudy"), "fog": ("fog", "Fog"),
+           "rainy": ("rain", "Rain"), "pouring": ("rain", "Pouring rain"), "snowy": ("snow", "Snow"), "snowy-rainy": ("snow", "Sleet"), "lightning": ("thunder", "Lightning"),
+           "lightning-rainy": ("thunder", "Thunderstorm"), "windy": ("cloudy", "Windy"), "windy-variant": ("cloudy", "Windy"), "hail": ("snow", "Hail"), "exceptional": ("cloudy", "Exceptional")}
+
+
+def geocode(q):
+    q = re.sub(r"[\x00-\x1f]", "", str(q)).strip()[:80]
+    if len(q) < 2:
+        raise ValueError("Type at least two letters of the city.")
+    j = http_json("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({"name": q, "count": 6, "language": "en", "format": "json"}))
+    out = []
+    for r in j.get("results") or []:
+        try:
+            out.append({"name": str(r["name"])[:60], "region": str(r.get("admin1") or "")[:60], "country": str(r.get("country") or "")[:60],
+                        "lat": round(float(r["latitude"]), 4), "lon": round(float(r["longitude"]), 4)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def ha_get(url, token, path):
+    return http_json(url.rstrip("/") + path, {"Authorization": "Bearer " + token}, timeout=6)
+
+
+def ha_entities(url, token):
+    """The weather and temperature entities of a Home Assistant, for the picker."""
+    out = []
+    for s in ha_get(url, token, "/api/states"):
+        eid, a = str(s.get("entity_id", "")), s.get("attributes") or {}
+        if eid.startswith("weather.") or (eid.startswith("sensor.") and a.get("device_class") == "temperature"):
+            out.append({"id": eid, "name": str(a.get("friendly_name") or eid)[:80], "state": str(s.get("state"))[:30], "unit": str(a.get("unit_of_measurement") or "")[:8]})
+        if len(out) >= 100:
+            break
+    return sorted(out, key=lambda e: (not e["id"].startswith("weather."), e["name"].lower()))
+
+
+def to_unit(v, src, dst):
+    """A temperature between Celsius ("C") and Fahrenheit ("F")."""
+    if src == dst:
+        return v
+    return v * 9 / 5 + 32 if dst == "F" else (v - 32) * 5 / 9
+
+
+class Weather:
+    """Keeps the latest weather for the board: refreshed in the background (every 10 minutes, a minute after a failure, at once when the settings change)."""
+    TTL = 600
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data, self.sig, self.at, self.busy, self.error = None, None, 0, False, ""
+
+    def get(self, cfg, token):
+        sig = json.dumps(cfg, sort_keys=True) + ("t" if token else "")
+        with self.lock:
+            if sig != self.sig:
+                self.data, self.error, self.at = None, "", 0
+            stale = sig != self.sig or time.time() - self.at > (60 if self.error else self.TTL)
+            if stale and not self.busy:
+                self.busy, self.sig = True, sig
+                threading.Thread(target=self._fetch, args=(dict(cfg), token, sig), daemon=True).start()
+            return {"data": self.data, "error": self.error}
+
+    def _fetch(self, cfg, token, sig):
+        data, err = None, ""
+        try:
+            data = self._ha(cfg, token) if cfg["source"] == "homeassistant" else self._om(cfg)
+        except Exception as e:
+            err = "Could not get the weather: " + (str(e) or e.__class__.__name__)[:120]
+        with self.lock:
+            self.busy = False
+            if sig == self.sig:
+                self.at = time.time()
+                if data:
+                    self.data, self.error = data, ""
+                else:
+                    self.error = err or "No weather yet."
+
+    def _om(self, cfg):
+        if cfg["lat"] is None or cfg["lon"] is None:
+            raise ValueError("No place chosen yet.")
+        f = cfg["unit"] == "f"
+        j = http_json("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+            "latitude": cfg["lat"], "longitude": cfg["lon"], "timezone": "auto", "forecast_days": 5,
+            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset",
+            "temperature_unit": "fahrenheit" if f else "celsius", "wind_speed_unit": "mph" if f else "kmh"}))
+        c, dly = j["current"], j["daily"]
+        icon, label = WMO.get(int(c.get("weather_code", 3)), ("cloudy", "Cloudy"))
+        days = []
+        for i, day in enumerate(dly["time"][:5]):
+            ic, lb = WMO.get(int(dly["weather_code"][i]), ("cloudy", "Cloudy"))
+            days.append({"date": day, "icon": ic, "label": lb, "hi": round(dly["temperature_2m_max"][i]), "lo": round(dly["temperature_2m_min"][i])})
+        return {"place": cfg["place"], "unit": "F" if f else "C", "wind_unit": "mph" if f else "km/h", "temp": round(c["temperature_2m"]), "feels": round(c["apparent_temperature"]),
+                "humidity": round(c["relative_humidity_2m"]), "wind": round(c["wind_speed_10m"]), "icon": icon, "label": label, "night": not c.get("is_day", 1),
+                "sunrise": str(dly["sunrise"][0])[-5:], "sunset": str(dly["sunset"][0])[-5:], "days": days, "source": "Open-Meteo", "at": int(time.time())}
+
+    def _ha(self, cfg, token):
+        if not (cfg["ha_url"] and cfg["ha_entity"] and token):
+            raise ValueError("Home Assistant is not set up yet.")
+        s = ha_get(cfg["ha_url"], token, "/api/states/" + urllib.parse.quote(cfg["ha_entity"]))
+        a, want = s.get("attributes") or {}, "F" if cfg["unit"] == "f" else "C"
+        have = "F" if "F" in str(a.get("temperature_unit") or a.get("unit_of_measurement") or "C") else "C"
+        out = {"place": cfg["place"] or str(a.get("friendly_name") or "")[:60], "unit": want, "wind_unit": str(a.get("wind_speed_unit") or "km/h")[:8], "feels": None, "wind": None, "humidity": None,
+               "days": [], "source": "Home Assistant", "at": int(time.time()), "night": s.get("state") == "clear-night"}
+        if cfg["ha_entity"].startswith("weather."):
+            t = a.get("temperature")
+            out["icon"], out["label"] = HA_COND.get(str(s.get("state")), ("cloudy", str(s.get("state")).replace("-", " ").capitalize()[:30]))
+            if isinstance(a.get("humidity"), (int, float)):
+                out["humidity"] = round(a["humidity"])
+            if isinstance(a.get("wind_speed"), (int, float)):
+                out["wind"] = round(a["wind_speed"])
+        else:
+            t, out["icon"], out["label"] = s.get("state"), "none", ""
+        try:
+            t = float(t)
+        except (TypeError, ValueError):
+            raise ValueError("That Home Assistant entity has no temperature right now.")
+        out["temp"] = round(to_unit(t, have, want))
+        return out
 
 
 def load_web():
@@ -1810,6 +2016,9 @@ def load_web():
         d["hosts"] = []
         changed = True
     d["tv"] = clean_tv(d.get("tv"), TV_DEFAULTS)
+    d["board"] = clean_board(d.get("board"), BOARD_DEFAULTS)
+    if not isinstance(d.get("ha_token"), str):
+        d["ha_token"] = ""
     if changed:
         save_web(d)
     return d
@@ -1876,6 +2085,7 @@ class Web:
     def __init__(self, ctx, host="0.0.0.0", port=WEB_PORT):
         self.ctx = ctx  # {"player", "cmds", "dev", "settings"}
         self.settings = load_web()
+        self.weather = Weather()
         self.bt = BtJob()
         self.fails = {}
         self.lock = threading.Lock()
@@ -2065,7 +2275,13 @@ class Web:
         pl = self.ctx["player"]
         a = pl.about()
         t = self.settings["tv"]
-        return {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
+        out = {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
+        if t["idle"] == "board" and not a["has_track"]:  # the board is only sent (and the weather only fetched) while it is on screen
+            b = self.settings["board"]
+            out["board"] = {"widgets": b["widgets"]}
+            if any(w["type"] in ("weather", "forecast") for w in b["widgets"]):
+                out["weather"] = self.weather.get(b["weather"], self.settings.get("ha_token", ""))
+        return out
 
     def api(self, method, path, body):
         pl, cmds, dev = self.ctx["player"], self.ctx["cmds"], self.ctx["dev"]
@@ -2078,6 +2294,8 @@ class Web:
             return 200, audio_outputs()
         if method == "GET" and path == "/api/dlna":
             return 200, self.ctx["dlna"].status() if self.ctx.get("dlna") else {"on": False}
+        if method == "GET" and path == "/api/board":
+            return 200, {"board": self.settings["board"], "ha_token_set": bool(self.settings.get("ha_token"))}
         if method == "GET" and path == "/api/links":
             return 200, {"tv_path": "/tv?key=" + self.settings["display"]}
         if method != "POST":
@@ -2104,6 +2322,28 @@ class Web:
                 pl.delay_ms = self.settings["delay_ms"] = max(-1000, min(2000, d))
             save_web(self.settings)
             return 200, {"tv": self.settings["tv"], "delay_ms": pl.delay_ms}
+        if path == "/api/board":
+            self.settings["board"] = clean_board(body.get("board"), self.settings["board"])
+            if isinstance(body.get("ha_token"), str):  # kept here only: never sent to a page again
+                self.settings["ha_token"] = body["ha_token"].strip()[:600]
+            save_web(self.settings)
+            return 200, {"board": self.settings["board"], "ha_token_set": bool(self.settings.get("ha_token"))}
+        if path == "/api/geocode":
+            try:
+                return 200, {"results": geocode(body.get("q"))}
+            except (ValueError, OSError) as e:
+                return 400, {"error": str(e) or "Could not look that up."}
+        if path == "/api/ha/entities":
+            url = clean_board({"weather": {"ha_url": body.get("url")}}, BOARD_DEFAULTS)["weather"]["ha_url"] or self.settings["board"]["weather"]["ha_url"]
+            token = body["token"] if isinstance(body.get("token"), str) and body["token"].strip() else self.settings.get("ha_token", "")
+            if not url or not token:
+                return 400, {"error": "Enter the Home Assistant address and a token first."}
+            try:
+                return 200, {"entities": ha_entities(url, token.strip())}
+            except urllib.error.HTTPError as e:
+                return 400, {"error": "Home Assistant said no (%d). Check the token." % e.code if e.code in (401, 403) else "Home Assistant answered with an error (%d)." % e.code}
+            except (OSError, ValueError) as e:
+                return 400, {"error": "Could not reach Home Assistant: " + (str(e) or e.__class__.__name__)[:100]}
         if path == "/api/dlna":
             ctl = self.ctx.get("dlna")
             if not ctl:

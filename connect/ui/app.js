@@ -21,7 +21,7 @@ async function api(path, body) {
 }
 
 // ---- tabs
-const panels = ["p0", "p1", "p2", "p3"];
+const panels = ["p0", "p1", "p2", "p3", "p4"];
 let tab = 0;
 function showTab(i) {
   tab = i;
@@ -190,8 +190,10 @@ function saveTv() {
 ["tvLayout", "tvTheme", "tvIdle", "tvBlur", "tvClock"].forEach((i) => $(i).addEventListener("change", saveTv));
 
 // ---- go
-let start = 0; try { start = Math.min(3, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
+let start = 0; try { start = Math.min(4, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
 customElements.whenDefined("md-tabs").then(() => { $("tabs").activeTabIndex = start; });
 showTab(start);
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
 setInterval(() => { if (!document.hidden && tab === 1) { loadBt(); loadSinks(); } }, 6000);
+
+export { api, toast, $ };

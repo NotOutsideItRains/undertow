@@ -77,3 +77,10 @@ input[type=color]{width:48px;height:32px;border:1px solid var(--md-sys-color-out
 svg{flex:none}
 .warn-text{color:var(--warn-fg);background:var(--warn-bg);padding:10px 12px;border-radius:12px;margin:10px 0}
 .kind{text-transform:capitalize}
+/* the Board tab */
+.bgrid{position:relative;aspect-ratio:16/9;border-radius:12px;margin:12px 0;touch-action:none;user-select:none;overflow:hidden;
+  background:var(--md-sys-color-surface-container-highest);
+  background-image:linear-gradient(to right,rgba(128,128,128,.25) 1px,transparent 1px),linear-gradient(to bottom,rgba(128,128,128,.25) 1px,transparent 1px);background-size:calc(100% / 12) calc(100% / 8)}
+.bwx{position:absolute;display:grid;place-content:center;gap:2px;text-align:center;padding:4px;border:2px solid var(--md-sys-color-outline);border-radius:8px;background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container);cursor:grab;overflow:hidden;font-size:.8rem;line-height:1.2;white-space:pre-line;box-sizing:border-box}
+.bwx.on{border-color:var(--md-sys-color-primary);background:var(--md-sys-color-primary-container);color:var(--md-sys-color-on-primary-container)}
+.bwx .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,currentColor 50%);opacity:.6}
