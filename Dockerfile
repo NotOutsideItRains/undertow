@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
  && rm -rf .git .github tests
 
 # --- the image ---------------------------------------------------------------------------------------
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 ARG APP_VERSION=dev
 ENV NODE_ENV=production APP_VERSION=$APP_VERSION PORT=7000
 RUN apt-get update \
