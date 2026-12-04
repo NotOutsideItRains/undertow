@@ -276,7 +276,7 @@ func (p *Printer) printLines(est float64) {
 
 func (p *Printer) finish(marker string) {
 	p.cur = nil
-	p.emit("\n" + escCenter + escBold + marker + "\n" + escNormal + escLeft + escCut)
+	p.emit("\n" + escCenter + escBold + marker + "\n" + escNormal + escLeft + "\n\n" + escCut) // two blank lines first, so the text is out past the blade
 }
 
 // emit sends bytes to the printer; if it can't be reached it says so once and tries again on the next write.
