@@ -41,7 +41,20 @@
     }
     const bg = $("bg"), show = t.blur && playing && n.cover;
     bg.style.opacity = show ? ".55" : "0";
-    if (show && bg.dataset.u !== n.cover) { bg.dataset.u = n.cover; bg.style.backgroundImage = 'url("' + n.cover.replace(/["\\]/g, "") + '")'; }
+    if (show && bg.dataset.u !== n.cover) { bg.dataset.u = n.cover; paintBg(n.cover); }
+  }
+  // The blurred background: the cover drawn small (so the blur is cheap) and stretched over the screen by the browser.
+  function paintBg(url) {
+    const c = $("bg"), g = c.getContext("2d"), img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => {
+      if (c.dataset.u !== url || !img.naturalWidth) return;
+      const s = Math.max(c.width / img.naturalWidth, c.height / img.naturalHeight) * 1.15, w = img.naturalWidth * s, h = img.naturalHeight * s;
+      g.clearRect(0, 0, c.width, c.height);
+      g.filter = "blur(3px) saturate(1.4)";
+      g.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    };
+    img.src = url;
   }
   poll(); setInterval(poll, 1000); setInterval(draw, 500);
 })();
