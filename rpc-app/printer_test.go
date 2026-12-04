@@ -175,3 +175,37 @@ func TestWrap(t *testing.T) {
 		}
 	}
 }
+
+func TestPrinterJoke(t *testing.T) {
+	for in, want := range map[string]string{
+		"Rio · Lossless":    "Rio · Lossless Printer",
+		"Rio · Dolby Atmos": "Rio · Dolby Atmos Printer",
+		"Rio":               "Rio · Printer",
+		"":                  "Printer",
+	} {
+		if got := withPrinter(in); got != want {
+			t.Fatalf("%q -> %q, want %q", in, got, want)
+		}
+	}
+	p, _ := newTest(lyr)
+	if !p.Working() {
+		t.Fatal("a printer that has not failed is working")
+	}
+	p.open = func() (io.WriteCloser, error) { return nil, io.ErrClosedPipe }
+	feed(p, t0, song1(0))
+	if p.Working() {
+		t.Fatal("a printer that can't be opened is not working")
+	}
+	text := func(tr *Tracker) any {
+		return tr.card(Presence{Title: "x", Album: "Rio · Lossless"})["assets"].(map[string]any)["large_text"]
+	}
+	if got := text(&Tracker{printing: p.Working}); got != "Rio · Lossless" {
+		t.Fatalf("a broken printer adds no joke: %v", got)
+	}
+	if got := text(&Tracker{printing: func() bool { return true }}); got != "Rio · Lossless Printer" {
+		t.Fatalf("a working printer adds the joke: %v", got)
+	}
+	if got := text(&Tracker{}); got != "Rio · Lossless" {
+		t.Fatalf("no printer, no joke: %v", got)
+	}
+}

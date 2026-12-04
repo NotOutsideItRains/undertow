@@ -119,6 +119,7 @@ func main() {
 		} else {
 			pr = NewPrinter(cfg.Printer, cfg.PrintCols, fetchLyrics(cfg.Server, cfg.RelayKey), logf)
 			t.obs = pr.Feed
+			t.printing = pr.Working
 			go pr.Run()
 			logf("Lyrics printer on: %s", cfg.Printer)
 		}

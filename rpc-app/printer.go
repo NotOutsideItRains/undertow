@@ -66,7 +66,8 @@ type Printer struct {
 	latest   *Presence
 	latestAt time.Time
 	cur      *song
-	warned   bool
+	warned   bool // the printer couldn't be opened
+	failed   bool // the last write failed
 	stop     chan struct{}
 }
 
@@ -310,10 +311,31 @@ func (p *Printer) emit(s string) {
 	if _, err := io.WriteString(p.w, s); err != nil {
 		p.w.Close()
 		p.w = nil
+		p.failed = true
 		if p.logf != nil {
 			p.logf("Printer: write failed (%v)", err)
 		}
+		return
 	}
+	p.failed = false
+}
+
+// Working says whether the printer is on and has not failed lately (for the joke on the Discord card).
+func (p *Printer) Working() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.warned && !p.failed
+}
+
+// withPrinter adds the joke to the quality, which the players put after the album: "Album · Lossless" becomes "Album · Lossless Printer".
+func withPrinter(album string) string {
+	if strings.Contains(album, " · ") {
+		return album + " Printer"
+	}
+	if album == "" {
+		return "Printer"
+	}
+	return album + " · Printer"
 }
 
 // Test prints a few lines and cuts.

@@ -101,12 +101,21 @@ func orDash(s string) string {
 
 // Tracker remembers the last thing a player said and clears it when the player goes quiet, so a closed tab doesn't leave a song on show.
 type Tracker struct {
-	mu      sync.Mutex
-	last    time.Time
-	d       *Discord
-	timer   *time.Timer
-	relayed bool           // what is on show came from the server relay, not a local browser
-	obs     func(Presence) // told about every report that is accepted (the lyrics printer)
+	mu       sync.Mutex
+	last     time.Time
+	d        *Discord
+	timer    *time.Timer
+	relayed  bool           // what is on show came from the server relay, not a local browser
+	obs      func(Presence) // told about every report that is accepted (the lyrics printer)
+	printing func() bool    // true while the lyrics printer is on and working: the card says so
+}
+
+// card is what goes to Discord: the player's report, plus the printer joke when the printer is working.
+func (t *Tracker) card(p Presence) Activity {
+	if t.printing != nil && t.printing() {
+		p.Album = withPrinter(p.Album)
+	}
+	return p.Activity(time.Now())
 }
 
 func (t *Tracker) observe(p Presence) {
@@ -132,7 +141,7 @@ func (t *Tracker) Update(p Presence) {
 		t.d.Set(nil) // paused or stopped: nothing on show
 		return
 	}
-	t.d.Set(p.Activity(time.Now()))
+	t.d.Set(t.card(p))
 	t.timer = time.AfterFunc(quiet, func() { t.d.Set(nil) })
 }
 
@@ -169,7 +178,7 @@ func (t *Tracker) Relay(p Presence) {
 	if t.timer != nil {
 		t.timer.Stop()
 	}
-	t.d.Set(p.Activity(time.Now()))
+	t.d.Set(t.card(p))
 	t.timer = time.AfterFunc(30*time.Second, func() { // the poll runs every 10 s; silence means the server is unreachable
 		t.mu.Lock()
 		defer t.mu.Unlock()
