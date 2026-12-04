@@ -15,7 +15,7 @@
 
   const KEY = "ul-speaker", LATENCY = 0.4; // seconds between what a target sent to its sound card and what you hear
   const T = { kind: null, id: null, name: "" }; // where the song plays: null (this device), "server" or "device"
-  const S = { server: null, devices: [], device: "", timer: 0, id: null, err: "", dragging: false, loading: false, lt: 0, track: 0, ended: null, userMuted: false }; // loading: a song is being handed to the target
+  const S = { server: null, devices: [], groups: [], device: "", timer: 0, id: null, err: "", dragging: false, loading: false, lt: 0, track: 0, ended: null, userMuted: false }; // loading: a song is being handed to the target
   const on = () => T.kind !== null;
   const own = { pause: 0, play: 0, seek: 0 }; // changes this file made to the audio element itself, so their events are not taken for the listener's own
   const mine = (kind, fn) => { own[kind]++; setTimeout(() => (own[kind] = Math.max(0, own[kind] - 1)), 1500); fn(); }; // the count expires if the event never comes
@@ -28,6 +28,7 @@
     return j;
   };
 
+  const loadDevices = async () => { const j = await call("GET", "/__off/connect/devices"); S.devices = j.devices; S.groups = j.groups || []; };
   // ---- the targets: each sends a command and reports what it is doing in the same shape (id, playing, pos, dur, ended, volume.value, error) ----
   const asState = (d) => { // a Connect device's answer, in the shape the server's speakers give
     const s = d.state || {};
@@ -38,7 +39,7 @@
     device: {
       label: () => T.name,
       send: async (b) => { await call("POST", "/__off/connect/command", { deviceId: T.id, ...b }); return true; }, // no state comes back: it arrives with the next poll
-      status: async () => { S.devices = (await call("GET", "/__off/connect/devices")).devices; const d = S.devices.find((x) => x.id === T.id); if (!d) throw new Error("That device was removed"); return asState(d); },
+      status: async () => { await loadDevices(); const d = S.devices.find((x) => x.id === T.id) || S.groups.find((x) => x.id === T.id); if (!d) throw new Error("That device was removed"); return asState(d); }, // a group answers in the same shape
     },
   };
   const drv = () => drivers[T.kind];
@@ -187,7 +188,7 @@
   const outside = (e) => { if (menu && !menu.contains(e.target) && !btn?.contains(e.target)) closeMenu(); };
   document.addEventListener("click", outside);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (dlg) closeDialog(); else closeMenu(); } });
-  const refreshDevices = async () => { try { S.devices = (await call("GET", "/__off/connect/devices")).devices; } catch { /* keep what we have */ } if (menu) drawMenu(); };
+  const refreshDevices = async () => { try { await loadDevices(); } catch { /* keep what we have */ } if (menu) drawMenu(); };
   const toggleMenu = async () => {
     if (menu) return closeMenu();
     const bar = document.querySelector(".now-playing-bar");
@@ -212,7 +213,17 @@
       const x = el("button", { type: "button", class: "ul-x", title: `Remove ${d.name}`, "aria-label": `Remove ${d.name}`, text: "✕", on: { click: (e) => { e.stopPropagation(); removeDevice(d); } } });
       row.append(pick, x); kids.push(row);
     }
+    for (const g of S.groups) { // several devices that play together, started on the server's clock
+      const row = el("div", { style: "display:flex;align-items:center" });
+      const n = g.members.filter((m) => m.online).length;
+      const pick = item({ style: "flex:1;min-width:0", ...(g.online ? {} : { disabled: "" }), on: { click: () => { closeMenu(); setTarget("device", g.id, g.name); } } }, T.kind === "device" && T.id === g.id,
+        el("span", { class: "ul-dot" + (g.online ? " on" : "") }), el("span", { class: "ul-grow", text: g.name }), el("span", { class: "ul-sub", text: `group · ${n}/${g.members.length}` }));
+      const edit = el("button", { type: "button", class: "ul-x", title: `Edit ${g.name}`, "aria-label": `Edit ${g.name}`, text: "✎", on: { click: (e) => { e.stopPropagation(); closeMenu(); openGroupDialog(g); } } });
+      const x = el("button", { type: "button", class: "ul-x", title: `Remove ${g.name}`, "aria-label": `Remove ${g.name}`, text: "✕", on: { click: (e) => { e.stopPropagation(); removeGroup(g); } } });
+      row.append(pick, edit, x); kids.push(row);
+    }
     kids.push(el("hr"));
+    if (S.devices.length >= 2) kids.push(item({ role: "menuitem", on: { click: () => { closeMenu(); openGroupDialog(); } } }, false, el("span", { class: "ul-grow", text: "Make a group…" }), el("span", { class: "ul-sub", text: "play together" })));
     kids.push(item({ role: "menuitem", on: { click: () => { closeMenu(); openDialog(); } } }, false, el("span", { class: "ul-grow", text: "Add a device…" })));
     kids.push(el("a", { class: "ul-item", role: "menuitem", href: "/connect", target: "_blank", rel: "noopener", style: "text-decoration:none" }, el("span", { class: "ul-grow", text: "Use another screen" }), el("span", { class: "ul-sub", text: "/connect" })));
     menu.replaceChildren(...kids);
@@ -221,6 +232,30 @@
     if (!confirm(`Remove "${d.name}" from your devices?`)) return;
     try { await call("POST", "/__off/connect/remove", { deviceId: d.id }); if (T.kind === "device" && T.id === d.id) setTarget(null, null, "", true); } catch (e) { say(e.message, true); }
     refreshDevices();
+  }
+
+  async function removeGroup(g) {
+    if (!confirm(`Remove the group "${g.name}"? The devices stay.`)) return;
+    try { await call("POST", "/__off/connect/group/remove", { id: g.id }); if (T.kind === "device" && T.id === g.id) setTarget(null, null, "", true); } catch (e) { say(e.message, true); }
+    refreshDevices();
+  }
+  function openGroupDialog(g = null) {
+    closeDialog();
+    const nm = el("input", { type: "text", maxlength: "40", autocomplete: "off", placeholder: "Whole house", "aria-label": "Group name", value: g?.name || "" });
+    const bad = el("div", { class: "bad", role: "alert" });
+    const picks = S.devices.map((d) => { const c = el("input", { type: "checkbox", value: d.id }); c.checked = !!g?.members.some((m) => m.id === d.id); return { d, c, row: el("label", { style: "display:flex;gap:8px;align-items:center;margin:6px 0" }, c, el("span", { text: `${d.name}${d.online ? "" : " (offline)"}` })) }; });
+    const save = el("button", { type: "button", text: "Save group", style: "background:var(--primary,#ffb02e);color:#1a1200;border-color:transparent;font-weight:700" });
+    save.addEventListener("click", async () => {
+      save.disabled = true; bad.textContent = "";
+      try { const r = await call("POST", "/__off/connect/group/save", { id: g?.id, name: nm.value, members: picks.filter((x) => x.c.checked).map((x) => x.d.id) }); closeDialog(); say(`Group "${r.group.name}" saved. Pick it from the speaker button.`); refreshDevices(); }
+      catch (e) { bad.textContent = e.message; save.disabled = false; }
+    });
+    dlg = el("div", { id: "ul-speaker-dlg", role: "dialog", "aria-modal": "true", "aria-label": "Make a group", on: { click: (e) => { if (e.target === dlg) closeDialog(); } } },
+      el("div", { class: "box" }, el("h3", { text: g ? "Edit group" : "Make a group" }),
+        el("div", { text: "Devices in a group play the same song together, started at the same moment. Pick at least two." }),
+        el("label", { text: "Name" }), nm, el("label", { text: "Devices" }), ...picks.map((x) => x.row), bad,
+        el("div", { class: "row" }, el("button", { type: "button", text: "Close", on: { click: closeDialog } }), save)));
+    document.body.appendChild(dlg); nm.focus();
   }
 
   // adding a Raspberry Pi (or any computer): it shows a code, you type it here
@@ -270,13 +305,13 @@
     let v = "0";
     try { v = localStorage.getItem(KEY) || "0"; } catch { /* nothing remembered */ }
     if (v === "1" || v === "server") { if (S.server) setTarget("server", null, "", true); }
-    else if (v.startsWith("dev:")) { const d = S.devices.find((x) => x.id === v.slice(4)); if (d?.online) setTarget("device", d.id, d.name, true); } // only a device that is there now: never a silent page
+    else if (v.startsWith("dev:")) { const d = S.devices.find((x) => x.id === v.slice(4)) || S.groups.find((x) => x.id === v.slice(4)); if (d?.online) setTarget("device", d.id, d.name, true); } // only a device that is there now: never a silent page
   };
 
   (async () => {
     try { const s = await call("GET", "/__off/speaker"); if (s.available) S.server = { device: s.device || "" }; } catch { /* not allowed, or no sound card: no server speakers in the menu */ }
     let ok = true;
-    try { S.devices = (await call("GET", "/__off/connect/devices")).devices; } catch { ok = false; }
+    try { await loadDevices(); } catch { ok = false; }
     if (!S.server && !ok) return; // neither works (an older server, or not signed in): nothing appears
     addButton();
     if (!btn) { new MutationObserver((_, o) => { addButton(); if (btn) { o.disconnect(); restore(); } }).observe(document.body, { childList: true, subtree: true }); return; }

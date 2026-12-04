@@ -17,6 +17,7 @@ command line, so a song with a clever name cannot run anything. Use them in doub
 """
 import argparse
 import configparser
+import collections
 import hashlib
 import json
 import os
@@ -43,6 +44,7 @@ OLD_CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "monochrome-co
 DEVICE_FILE = os.path.join(CONFIG_DIR, "device.json")
 COMMANDS_FILE = os.path.join(CONFIG_DIR, "commands.ini")
 WEB_FILE = os.path.join(CONFIG_DIR, "web.json")
+CACHE_DIR = os.path.join(CONFIG_DIR, "cache")  # songs downloaded ahead of a shared start
 UI_CACHE = os.path.join(CONFIG_DIR, "ui")
 WEB_PORT = 8765
 UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "material.js")  # the web pages, served by your Undertow and cached here
@@ -224,13 +226,120 @@ def clean_num(v, hi, default=0.0):
     return max(0.0, min(v, hi)) if v == v else default  # v == v: not NaN
 
 
+# ---------------------------------------------------------------------------------------------------------------- the server's clock
+def mono_ms():
+    return time.monotonic() * 1000.0  # never jumps, whatever NTP or the date does
+
+
+class Clock:
+    """How far this computer's clock is from the server's, and how long a round trip takes. Several quick exchanges (NTP style, with the time the
+    server received and sent each one) and the best of the recent ones wins: the exchange with the shortest round trip has the least room for error."""
+    WINDOW, TTL_MS = 12, 120000
+
+    def __init__(self):
+        self.samples = collections.deque(maxlen=self.WINDOW)  # (when it ended, round trip, offset)
+        self.lock = threading.Lock()
+
+    def record(self, t0, rx, tx, t3):
+        rtt = max(0.0, (t3 - t0) - (tx - rx))
+        offset = ((rx - t0) + (tx - t3)) / 2.0  # server time minus local time
+        with self.lock:
+            self.samples.append((t3, rtt, offset))
+
+    def best(self):
+        with self.lock:
+            if not self.samples:
+                return None
+            newest = max(s[0] for s in self.samples)
+            fresh = [s for s in self.samples if newest - s[0] <= self.TTL_MS]
+            return min(fresh, key=lambda s: s[1])
+
+    def ready(self):
+        return self.best() is not None
+
+    def server_now(self):
+        b = self.best()
+        return mono_ms() + b[2] if b else None
+
+    def to_local(self, server_ms):
+        b = self.best()
+        return server_ms - b[2] if b else None
+
+    def info(self):
+        b = self.best()
+        return {"rtt": round(b[1], 1), "offset": round(b[2], 1)} if b else None
+
+
+def clock_loop(srv, clock, stop):
+    """Four quick exchanges at the start, then one every 15 seconds."""
+    n = 0
+    while not stop.is_set():
+        t0 = mono_ms()
+        try:
+            r = srv.call("GET", "/__off/connect/time", timeout=5)
+            t3 = mono_ms()
+            clock.record(t0, float(r["rx"]), float(r["tx"]), t3)
+        except Revoked:
+            return
+        except Exception:
+            pass
+        n += 1
+        stop.wait(0.3 if n < 4 else 15)
+
+
+def prefetch(url):
+    """Downloads the song to a file first, so that starting it later takes no time. None if it could not (then it is played from the address)."""
+    try:
+        q = urllib.parse.urlsplit(url)
+        key = hashlib.sha1((q.path + "|" + (urllib.parse.parse_qs(q.query).get("q") or [""])[0]).encode()).hexdigest()[:20]
+        os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
+        dest = os.path.join(CACHE_DIR, key + ".audio")
+        if os.path.exists(dest):
+            os.utime(dest)
+            return dest
+        req = urllib.request.Request(url, headers={"User-Agent": f"undertow-connect/{VERSION}"})
+        with urllib.request.urlopen(req, timeout=30) as r, open(dest + ".part", "wb") as f:
+            total = 0
+            while True:
+                b = r.read(256 * 1024)
+                if not b:
+                    break
+                total += len(b)
+                if total > 600_000_000:
+                    raise OSError("too big")
+                f.write(b)
+        os.replace(dest + ".part", dest)
+        files = sorted((os.path.join(CACHE_DIR, f) for f in os.listdir(CACHE_DIR)), key=os.path.getmtime, reverse=True)
+        for old in files[4:]:  # keep the newest few
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        return dest
+    except Exception as e:
+        log("could not download the song ahead of time:", e)
+        return None
+
+
+def locked(fn):
+    def wrapper(self, *a, **k):
+        with self.lock:
+            return fn(self, *a, **k)
+    return wrapper
+
+
 # ---------------------------------------------------------------------------------------------------------------- the player
 class Player:
     """One song at a time, played by a command of yours. Pause and seek stop it and start it again at the right second; where it is
     is the start second plus the time since it started (a command that plays to a sound card reports nothing else)."""
 
-    def __init__(self, server_base, volume=60):
+    def __init__(self, server_base, volume=60, clock=None):
         self.server_base = server_base
+        self.clock = clock
+        self.lock = threading.RLock()  # the scheduled start runs in its own thread
+        self.gen = 0  # bumped by anything that cancels a scheduled start
+        self.pending = False  # waiting for the shared start time
+        self.delay_ms = 0  # this output is late by this much (Bluetooth, say): start it that much earlier
         self.proc = None
         self.track = None  # {"id", "url", "dur", "title"}
         self.base = 0.0
@@ -250,7 +359,7 @@ class Player:
     def env(self, pos):
         t = self.track or {}
         e = dict(os.environ)
-        vals = {"URL": t.get("url", ""), "POS": f"{pos:.2f}", "DUR": f"{t.get('dur', 0):.0f}", "VOL": str(int(self.volume)), "TITLE": t.get("title", ""),
+        vals = {"URL": t.get("local") or t.get("url", ""), "STREAM_URL": t.get("url", ""), "POS": f"{pos:.2f}", "DUR": f"{t.get('dur', 0):.0f}", "VOL": str(int(self.volume)), "TITLE": t.get("title", ""),
                 "ID": t.get("id", ""), "SONG": t.get("song", ""), "ARTIST": t.get("artist", ""), "ALBUM": t.get("album", "")}
         for k, v in vals.items():
             e["UC_" + k] = v
@@ -295,6 +404,7 @@ class Player:
             self.error = "No player found. Install mpv (sudo apt install mpv) or set play in commands.ini."
             self.playing = False
             return
+        self.pending = False
         self.base, self.t0, self.playing, self.error, self.stderr_tail, self.killed = pos, time.monotonic(), True, None, b"", False
         try:
             self.proc = subprocess.Popen(cmd, shell=True, executable="/bin/sh", env=self.env(pos), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -311,6 +421,7 @@ class Player:
         except Exception:
             pass
 
+    @locked
     def check(self):
         """Has the song ended (or the player failed)? True when something changed that should be reported."""
         p = self.proc
@@ -330,8 +441,51 @@ class Player:
         return True
 
     # ---- commands from Monochrome
+    def valid_at(self, v):
+        """A shared start time (the server's clock, ms), only if it is a sensible one and this computer knows the server's clock."""
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v or not self.clock:
+            return None
+        now = self.clock.server_now()
+        return float(v) if now is not None and -2000 <= v - now <= 15000 else None
+
+    def schedule(self, pos, at, fetch):
+        """Start at `pos` when the server's clock reaches `at`: the song is fetched first (if asked), and if the start is late the song starts further in."""
+        self.gen += 1
+        gen = self.gen
+        self.kill()
+        self.playing, self.pending, self.base, self.t0 = False, True, pos, None
+        track = self.track
+
+        def go():
+            if fetch and track:
+                local = prefetch(track["url"])
+                with self.lock:
+                    if gen != self.gen:
+                        return
+                    if local:
+                        track["local"] = local
+            while True:
+                with self.lock:
+                    if gen != self.gen:
+                        return
+                    target = self.clock.to_local(at)
+                    wait = ((target - self.delay_ms) - mono_ms()) / 1000.0 if target is not None else 0.0
+                if wait <= 0:
+                    break
+                time.sleep(wait if wait < 0.25 else 0.2)
+            with self.lock:
+                if gen != self.gen:
+                    return
+                self.start(pos + max(0.0, -wait))  # late by -wait seconds: begin that far further in
+                log(f"started together, {max(0.0, -wait) * 1000:.0f} ms late" if wait < -0.005 else "started together, on time")
+
+        threading.Thread(target=go, daemon=True).start()
+
+    @locked
     def command(self, c):
         a = c.get("action")
+        at = self.valid_at(c.get("at"))
+        has_pos = "pos" in c
         if a == "play":
             url = str(c.get("url", ""))
             if not url.startswith(self.server_base + "/__off/connect/audio/"):
@@ -343,20 +497,36 @@ class Player:
             self.track = {"id": str(c.get("id", ""))[:80], "url": url, "dur": clean_num(c.get("dur"), 7200), "title": str(c.get("title", ""))[:120],
                           "song": str(c.get("song", ""))[:120], "artist": str(c.get("artist", ""))[:120], "album": str(c.get("album", ""))[:120],
                           "cover": clean_cover(c.get("cover"))}
-            self.start(clean_num(c.get("pos"), 7200))
-            log("playing", self.track["title"] or self.track["id"], f"from {self.base:.0f}s")
-        elif a == "pause" and self.playing:
-            self.base = self.pos()
-            self.kill()
-            self.playing = False
-        elif a == "resume" and not self.playing and self.track:
-            self.start(self.base)
-        elif a == "seek" and self.track:
-            at = clean_num(c.get("pos"), 7200)
-            if self.playing:
-                self.start(at)
+            pos = clean_num(c.get("pos"), 7200)
+            if at is not None:
+                self.schedule(pos, at, True)
+                log("will play", self.track["title"] or self.track["id"], f"in {(at - self.clock.server_now()) / 1000:.1f}s")
             else:
-                self.base = at
+                self.gen += 1
+                self.start(pos)
+                log("playing", self.track["title"] or self.track["id"], f"from {self.base:.0f}s")
+        elif a == "pause" and (self.playing or self.pending):
+            self.gen += 1
+            self.base = clean_num(c.get("pos"), 7200, self.pos()) if has_pos else self.pos()  # a group says the second, so all stop on it
+            self.kill()
+            self.playing, self.pending = False, False
+        elif a == "resume" and not self.playing and self.track:
+            pos = clean_num(c.get("pos"), 7200, self.base) if has_pos else self.base
+            if at is not None:
+                self.schedule(pos, at, False)
+            else:
+                self.gen += 1
+                self.start(pos)
+        elif a == "seek" and self.track:
+            pos = clean_num(c.get("pos"), 7200)
+            if self.playing or self.pending:
+                if at is not None:
+                    self.schedule(pos, at, False)
+                else:
+                    self.gen += 1
+                    self.start(pos)
+            else:
+                self.base = pos
         elif a == "volume":
             self.volume = int(clean_num(c.get("vol"), 100, self.volume))
             if read_commands().get("volume"):
@@ -365,23 +535,27 @@ class Player:
                 self.start(self.pos())  # the player's own volume is set when it starts
         elif a == "skip" and self.track:
             # Counted as "the song ended", so Monochrome plays what comes next (with repeat-one it plays the same song again).
+            self.gen += 1
             self.kill()
-            self.playing = False
+            self.playing, self.pending = False, False
             self.ended += 1
             self.base = self.track["dur"] or self.base
         elif a == "stop":
+            self.gen += 1
             self.kill()
-            self.playing = False
+            self.playing, self.pending = False, False
             self.track, self.base = None, 0.0
 
+    @locked
     def about(self):
         t = self.track or {}
         return {"title": t.get("song") or t.get("title", ""), "artist": t.get("artist", ""), "album": t.get("album", ""), "cover": t.get("cover", ""),
-                "playing": self.playing, "pos": round(self.pos(), 1), "dur": t.get("dur", 0), "volume": self.volume, "error": self.error, "has_track": bool(t)}
+                "playing": self.playing or self.pending, "pos": round(self.pos(), 1), "dur": t.get("dur", 0), "volume": self.volume, "error": self.error, "has_track": bool(t)}
 
+    @locked
     def state(self):
-        return {"id": self.track["id"] if self.track else None, "playing": self.playing, "pos": round(self.pos(), 1), "dur": self.track["dur"] if self.track else 0,
-                "ended": self.ended, "volume": self.volume, "error": self.error}
+        return {"id": self.track["id"] if self.track else None, "playing": self.playing or self.pending, "pos": round(self.pos(), 1), "dur": self.track["dur"] if self.track else 0,
+                "ended": self.ended, "volume": self.volume, "error": self.error, "clock": self.clock.info() if self.clock else None}
 
 
 # ---------------------------------------------------------------------------------------------------------------- ssh and tmux
@@ -456,9 +630,36 @@ def bt_list():
     return {"available": True, "powered": "Powered: yes" in out, "devices": devs}
 
 
+COMBINE = "undertow_combined"  # the name of the sink that plays on several speakers at once
+
+
+def sink_kind(name):
+    n = (name or "").lower()
+    if n == COMBINE:
+        return "combined"
+    if n.startswith("bluez") or ".bluez" in n:
+        return "bluetooth"
+    if ".usb-" in n or n.startswith("alsa_output.usb"):
+        return "usb"
+    if "hdmi" in n:
+        return "hdmi"
+    return "analog" if n.startswith("alsa_output") else "other"
+
+
+def combine_module():
+    """(module id, the speakers in it) if our combined output is loaded."""
+    ok, out = sh(["pactl", "list", "short", "modules"], 8)
+    for line in out.splitlines():
+        f = line.split("\t")
+        if len(f) >= 3 and f[1] == "module-combine-sink" and f"sink_name={COMBINE}" in f[2]:
+            m = re.search(r"slaves=([^\s]+)", f[2])
+            return f[0], [x for x in (m.group(1).split(",") if m else []) if SINK_RE.match(x)]
+    return None, []
+
+
 def audio_outputs():
     if not shutil.which("pactl"):
-        return {"available": False, "sinks": [], "default": ""}
+        return {"available": False, "sinks": [], "default": "", "active": []}
     ok, out = sh(["pactl", "-f", "json", "list", "sinks"], 8)
     sinks = []
     if ok:
@@ -474,22 +675,81 @@ def audio_outputs():
             if len(f) >= 2:
                 sinks.append({"name": f[1], "label": f[1], "state": f[-1] if len(f) > 4 else ""})
     _, default = sh(["pactl", "get-default-sink"], 5)
-    return {"available": True, "sinks": [s for s in sinks if SINK_RE.match(s["name"])], "default": default.strip()}
+    default = default.strip()
+    sinks = [dict(s, kind=sink_kind(s["name"])) for s in sinks if SINK_RE.match(s["name"])]
+    members = combine_module()[1]
+    active = members if default == COMBINE else ([default] if default else [])
+    return {"available": True, "sinks": [s for s in sinks if s["kind"] != "combined"], "default": default, "active": active}
+
+
+def move_inputs(name):
+    """What is playing right now follows to the new output."""
+    _, inputs = sh(["pactl", "list", "short", "sink-inputs"], 8)
+    for line in inputs.splitlines():
+        i = line.split("\t")[0]
+        if i.isdigit():
+            sh(["pactl", "move-sink-input", i, name], 8)
+
+
+def unload_combine():
+    mid = combine_module()[0]
+    if mid and mid.isdigit():
+        sh(["pactl", "unload-module", mid], 8)
 
 
 def audio_select(name):
+    """One speaker."""
     if not SINK_RE.match(name or ""):
         return False, "That is not a sound output name."
     if not any(s["name"] == name for s in audio_outputs()["sinks"]):
         return False, "No sound output has that name."
     ok, out = sh(["pactl", "set-default-sink", name], 8)
-    if ok:  # a song that is playing right now moves with it
-        _, inputs = sh(["pactl", "list", "short", "sink-inputs"], 8)
-        for line in inputs.splitlines():
-            i = line.split("\t")[0]
-            if i.isdigit():
-                sh(["pactl", "move-sink-input", i, name], 8)
+    if ok:
+        move_inputs(name)
+        unload_combine()  # the group, if there was one, is not needed any more
     return ok, out.strip()
+
+
+def audio_combine(names):
+    """Several speakers at once: a PulseAudio/PipeWire combined output. The speakers are not sample-locked: USB ones stay close, Bluetooth ones drift."""
+    if not isinstance(names, list) or not (2 <= len(names) <= 6) or len(set(names)) != len(names):
+        return False, "Choose between 2 and 6 different speakers."
+    have = {s["name"] for s in audio_outputs()["sinks"]}
+    for n in names:
+        if not isinstance(n, str) or not SINK_RE.match(n) or n not in have:
+            return False, "One of those sound outputs is not available."
+    unload_combine()
+    ok, out = sh(["pactl", "load-module", "module-combine-sink", f"sink_name={COMBINE}", "sink_properties=device.description=Undertow_speakers", "slaves=" + ",".join(names)], 15)
+    if not ok:
+        return False, "Could not combine them: " + (ANSI.sub("", out).strip().splitlines()[-1:] or [""])[0]
+    ok, out = sh(["pactl", "set-default-sink", COMBINE], 8)
+    if ok:
+        move_inputs(COMBINE)
+    return ok, out.strip()
+
+
+def audio_apply(names):
+    return audio_select(names[0]) if len(names) == 1 else audio_combine(names)
+
+
+def restore_audio(saved, stop=None):
+    """After a restart: put the sound back on the speakers you last chose (a Bluetooth speaker may take a minute to reconnect, so it keeps trying for a while)."""
+    names = [n for n in (saved or []) if isinstance(n, str) and SINK_RE.match(n)]
+    if not names or not shutil.which("pactl"):
+        return
+    for _ in range(24):
+        a = audio_outputs()
+        have = {s["name"] for s in a["sinks"]}
+        if a["active"] == names:
+            return
+        if all(n in have for n in names):
+            ok, msg = audio_apply(names)
+            log("sound goes to", ", ".join(names) if ok else f"(could not restore the speakers: {msg})")
+            return
+        if stop and stop.wait(5):
+            return
+        elif not stop:
+            time.sleep(5)
 
 
 class BtJob:
@@ -727,6 +987,8 @@ class Web:
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(body)))
         h.send_header("Cache-Control", "no-store")
+        h.send_header("Connection", "close")  # one request per connection: a refused request's unread body can never be mistaken for the next one
+        h.close_connection = True
         h.send_header("X-Content-Type-Options", "nosniff")
         h.send_header("Referrer-Policy", "no-referrer")
         h.send_header("Content-Security-Policy", CSP)
@@ -828,6 +1090,10 @@ class Web:
         return self.reply(h, 200, data, TYPES.get(os.path.splitext(name)[1], "application/octet-stream"))
 
     # ---- what the pages read
+    def remember_audio(self, names):
+        self.settings["audio"] = list(names)
+        save_web(self.settings)
+
     def display(self):
         pl = self.ctx["player"]
         a = pl.about()
@@ -838,7 +1104,7 @@ class Web:
         pl, cmds, dev = self.ctx["player"], self.ctx["cmds"], self.ctx["dev"]
         if method == "GET" and path == "/api/state":
             return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
-                         "tv": self.settings["tv"], "player_ok": bool(read_commands().get("play") or default_play())}
+                         "tv": self.settings["tv"], "sync": {"delay_ms": pl.delay_ms, "clock": pl.clock.info() if pl.clock else None}, "player_ok": bool(read_commands().get("play") or default_play())}
         if method == "GET" and path == "/api/bluetooth":
             return 200, {**bt_list(), "job": self.bt.snapshot()}
         if method == "GET" and path == "/api/audio":
@@ -859,11 +1125,25 @@ class Web:
             cmds.put(c)
             return 200, {"ok": True}
         if path == "/api/settings":
-            self.settings["tv"] = clean_tv(body.get("tv"), self.settings["tv"])
+            if "tv" in body:
+                self.settings["tv"] = clean_tv(body.get("tv"), self.settings["tv"])
+            if "delay_ms" in body:
+                try:
+                    d = int(round(float(body["delay_ms"])))
+                except (TypeError, ValueError):
+                    return 400, {"error": "The delay must be a number of milliseconds."}
+                pl.delay_ms = self.settings["delay_ms"] = max(-1000, min(2000, d))
             save_web(self.settings)
-            return 200, {"tv": self.settings["tv"]}
+            return 200, {"tv": self.settings["tv"], "delay_ms": pl.delay_ms}
         if path == "/api/audio/select":
             ok, msg = audio_select(str(body.get("name", "")))
+            if ok:
+                self.remember_audio([str(body.get("name", ""))])
+            return (200 if ok else 400), {"ok": ok, "message": msg}
+        if path == "/api/audio/combine":
+            ok, msg = audio_combine(body.get("names"))
+            if ok:
+                self.remember_audio(body["names"])
             return (200 if ok else 400), {"ok": ok, "message": msg}
         if path.startswith("/api/bluetooth/"):
             verb = path.rsplit("/", 1)[1]
@@ -902,7 +1182,8 @@ def lan_ip():
 # ---------------------------------------------------------------------------------------------------------------- the receiver
 def run(dev, web_opts=None):
     srv = Server(dev["server"], dev["token"])
-    player = Player(dev["server"])
+    clock = Clock()
+    player = Player(dev["server"], clock=clock)
     cmds: "Queue[dict]" = Queue()
     stop = threading.Event()
     revoked = threading.Event()
@@ -925,12 +1206,15 @@ def run(dev, web_opts=None):
                 backoff = min(backoff * 2, 30)
 
     threading.Thread(target=poller, daemon=True).start()
+    threading.Thread(target=clock_loop, args=(srv, clock, stop), daemon=True).start()
     web = None
     if web_opts is not None:
         try:
             web = Web({"player": player, "cmds": cmds, "dev": dev}, web_opts["host"], web_opts["port"])
             web.start()
+            player.delay_ms = int(web.settings.get("delay_ms", 0))
             threading.Thread(target=fetch_ui, args=(dev["server"], True), daemon=True).start()
+            threading.Thread(target=restore_audio, args=(web.settings.get("audio"), stop), daemon=True).start()
             owner, tv = web_address(web.settings, web.port, web_opts.get("show"))
             print(f"\n  Control page:  {owner}\n  TV page:       {tv}\n  (The keys in the addresses keep strangers on your network out. Keep them private.)\n", flush=True)
         except OSError as e:
