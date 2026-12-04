@@ -65,8 +65,15 @@ function render() {
   if (!st.player_ok) { err.hidden = false; err.textContent = "No player found on this computer. Install mpv: sudo apt install mpv"; }
   info();
 }
+let delayBusy = false;
+$("delay").addEventListener("input", (e) => { delayBusy = true; $("delayText").textContent = Math.round(e.target.value) + " ms"; });
+$("delay").addEventListener("change", async (e) => { try { await api("settings", { delay_ms: e.target.value }); toast("Delay saved."); } catch (er) { toast(er.message); } delayBusy = false; });
 function info() {
-  const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
+  if (st.sync) {
+    if (!delayBusy) { $("delay").value = st.sync.delay_ms; $("delayText").textContent = st.sync.delay_ms + " ms"; }
+    const c = st.sync.clock; $("clockText").textContent = c ? `Distance to the server: round trip ${c.rtt} ms. The clocks are matched to within about half of that.` : "Measuring the distance to the server…";
+  }
+  const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Clock match with the server", st.sync && st.sync.clock ? "round trip " + st.sync.clock.rtt + " ms" : "measuring"], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
   $("info").replaceChildren(...rows.map(([k, v]) => { const li = document.createElement("md-list-item"); const h = document.createElement("div"); h.slot = "headline"; h.textContent = v; const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = k; li.append(h, s); return li; }));
   const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
 }

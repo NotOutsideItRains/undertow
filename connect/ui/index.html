@@ -72,6 +72,12 @@ python3 undertow-connect.py</pre>
       <p id="syncWarn" class="warn-text" hidden>Bluetooth speakers each add their own delay (roughly 100 to 300 ms), so together in the same room they will sound out of step. Use USB for speakers that are close together.</p>
       <p class="sub small"><strong>Tip:</strong> in the same room, use USB (or USB plus the headphone jack): the delay is tiny, so several speakers stay together. Bluetooth is best when the speakers are in different rooms, or when you switch between them one at a time.</p>
     </md-card>
+    <md-card type="elevated">
+      <h2>Playing together with other receivers</h2>
+      <p class="sub">When this receiver is in a group, every member starts the song at the same moment. A slow output (Bluetooth, often 100 to 300 ms) plays late, so move this slider up to start it earlier. Listen to two receivers side by side and adjust until the echo is gone.</p>
+      <div class="vol"><md-slider id="delay" min="-500" max="1000" step="10" value="0" labeled aria-label="Output delay in milliseconds"></md-slider><span id="delayText" class="time">0 ms</span></div>
+      <p id="clockText" class="sub small"></p>
+    </md-card>
   </section>
 
   <section id="p2" class="panel" hidden>

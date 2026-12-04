@@ -175,6 +175,181 @@ class PlayerTests(unittest.TestCase):
             self.assertEqual(self.p.about()["cover"], "", bad)
 
 
+class ClockTests(unittest.TestCase):
+    def setUp(self):
+        self.agent = load_agent(tempfile.mkdtemp(prefix="uctest-"))
+
+    def test_offset_and_round_trip_from_one_exchange(self):
+        c = self.agent.Clock()
+        # the server is 1000 ms ahead; 50 ms each way; the server held it for 1 ms
+        c.record(0, 1050, 1051, 101)
+        self.assertEqual(c.info(), {"rtt": 100.0, "offset": 1000.0})
+
+    def test_the_shortest_round_trip_wins_and_old_ones_expire(self):
+        c = self.agent.Clock()
+        c.record(0, 1100, 1100, 200)  # slow, and lopsided: reads 900 off
+        c.record(1000, 2010, 2010, 1020)  # fast: 20 ms, offset 1000
+        c.record(2000, 3300, 3300, 2600)  # slow again
+        self.assertEqual(c.info()["offset"], 1000.0)
+        c.record(200000, 201060, 201060, 200120)  # three minutes later: the old ones no longer count
+        self.assertEqual(c.info(), {"rtt": 120.0, "offset": 1000.0})
+
+    def test_conversions(self):
+        c = self.agent.Clock()
+        c.record(0, 5000, 5000, 0)  # server 5000 ms ahead, no delay
+        self.assertEqual(c.to_local(7000), 2000)
+        self.assertAlmostEqual(c.server_now() - self.agent.mono_ms(), 5000, delta=5)
+
+
+class SharedStartTests(unittest.TestCase):
+    """A group start: each receiver waits for the server's clock to reach `at`, starts further in if it is late, and stops on the second it is given."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="ucsync-")
+        self.agent = load_agent(self.dir)
+        self.agent.prefetch = lambda url: None  # no network in these tests
+        self.clock = self.agent.Clock()
+        self.offset = 7000.0  # the "server" is 7 s ahead of this computer
+        self.clock.record(0, self.offset, self.offset, 0)
+        self.p = self.agent.Player(SERVER, clock=self.clock)
+        self.out = os.path.join(self.dir, "out.txt")
+        with open(os.path.join(self.dir, "commands.ini"), "w") as f:
+            f.write(f"[commands]\nplay = python3 -c \"import time,os;open(os.environ['OUT'],'w').write('%.1f|%s' % (time.monotonic()*1000, os.environ['UC_POS']))\"; sleep 20\n")
+        os.environ["OUT"] = self.out
+
+    def tearDown(self):
+        self.p.kill()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def server_now(self):
+        return self.agent.mono_ms() + self.offset
+
+    def started(self, seconds=5):
+        end = time.time() + seconds
+        while time.time() < end:
+            if os.path.exists(self.out) and os.path.getsize(self.out):
+                t, pos = open(self.out).read().split("|")
+                return float(t), float(pos)
+            time.sleep(0.02)
+        self.fail("it never started")
+
+    def play(self, at, pos=10, **kw):
+        self.p.command({"action": "play", "id": "1", "url": URL, "pos": pos, "dur": 100, "at": at, **kw})
+
+    def test_starts_when_the_servers_clock_reaches_the_time(self):
+        at = self.server_now() + 700
+        want = at - self.offset  # the same moment on this computer's clock
+        self.play(at)
+        self.assertTrue(self.p.state()["playing"])  # waiting counts as playing: the page shows the song
+        self.assertIsNone(self.p.proc)  # but it has not started
+        t, pos = self.started()
+        self.assertAlmostEqual(t, want, delta=80)
+        self.assertEqual(pos, 10.0)
+
+    def test_a_late_start_begins_further_in(self):
+        self.play(self.server_now() - 1500)  # 1.5 s ago
+        t, pos = self.started()
+        self.assertAlmostEqual(pos, 11.5, delta=0.3)
+
+    def test_the_output_delay_starts_it_earlier(self):
+        self.p.delay_ms = 300
+        at = self.server_now() + 900
+        self.play(at)
+        t, pos = self.started()
+        self.assertAlmostEqual(t, at - self.offset - 300, delta=80)
+
+    def test_a_time_that_makes_no_sense_is_ignored(self):
+        for bad in (self.server_now() + 60000, self.server_now() - 60000, "soon", float("nan"), True, None):
+            self.p.kill()
+            if os.path.exists(self.out):
+                os.remove(self.out)
+            self.play(bad)
+            self.started()  # starts at once, not at that time
+
+    def test_pause_cancels_a_start_that_has_not_happened_and_keeps_the_second(self):
+        self.play(self.server_now() + 1200)
+        self.p.command({"action": "pause", "pos": 42.5})
+        time.sleep(1.6)
+        self.assertFalse(os.path.exists(self.out))  # never started
+        self.assertFalse(self.p.state()["playing"])
+        self.assertEqual(self.p.pos(), 42.5)
+
+    def test_a_newer_play_replaces_a_waiting_one(self):
+        self.play(self.server_now() + 1000, pos=1)
+        self.play(self.server_now() + 300, pos=2)
+        t, pos = self.started()
+        self.assertEqual(pos, 2.0)
+        time.sleep(1.3)
+        self.assertEqual(open(self.out).read().split("|")[1], "2.00")  # the first one never ran
+
+    def test_resume_and_seek_can_also_wait_for_a_shared_time(self):
+        self.play(self.server_now() + 100)
+        self.started()
+        self.p.command({"action": "pause", "pos": 20})
+        os.remove(self.out)
+        at = self.server_now() + 600
+        self.p.command({"action": "resume", "pos": 20, "at": at})
+        t, pos = self.started()
+        self.assertAlmostEqual(t, at - self.offset, delta=80)
+        self.assertEqual(pos, 20.0)
+        os.remove(self.out)
+        at = self.server_now() + 600
+        self.p.command({"action": "seek", "pos": 77, "at": at})
+        t, pos = self.started()
+        self.assertEqual(pos, 77.0)
+        self.assertAlmostEqual(t, at - self.offset, delta=80)
+
+    def test_without_a_clock_it_just_plays(self):
+        p = self.agent.Player(SERVER)  # no clock
+        try:
+            p.command({"action": "play", "id": "1", "url": URL, "pos": 3, "dur": 100, "at": 1e12})
+            self.started()
+        finally:
+            p.kill()
+
+
+class PrefetchTests(unittest.TestCase):
+    def test_the_song_is_downloaded_first_and_played_from_the_file(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                self.wfile.write(b"flac-bytes!")
+
+            def log_message(self, *a):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        d = tempfile.mkdtemp(prefix="ucpre-")
+        agent = load_agent(d)
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}"
+            path = agent.prefetch(base + "/__off/connect/audio/1?d=a&q=HI_RES&e=1&s=x")
+            self.assertEqual(open(path, "rb").read(), b"flac-bytes!")
+            self.assertEqual(agent.prefetch(base + "/__off/connect/audio/1?d=a&q=HI_RES&e=2&s=y"), path)  # same song and quality: the same file
+            self.assertNotEqual(agent.prefetch(base + "/__off/connect/audio/1?d=a&q=CD&e=1&s=x"), path)
+            self.assertIsNone(agent.prefetch("http://127.0.0.1:1/x"))  # a failure is not a crash
+            clock = agent.Clock()
+            clock.record(0, 0, 0, 0)
+            p = agent.Player(base, clock=clock)
+            with open(os.path.join(d, "commands.ini"), "w") as f:
+                f.write(f"[commands]\nplay = printf '%s' \"$UC_URL\" > '{d}/url.txt'; sleep 10\n")
+            p.command({"action": "play", "id": "1", "url": base + "/__off/connect/audio/1?d=a&q=HI_RES&e=1&s=x", "pos": 0, "dur": 9, "at": clock.server_now() + 500})
+            end = time.time() + 5
+            while time.time() < end and not os.path.exists(f"{d}/url.txt"):
+                time.sleep(0.05)
+            self.assertTrue(open(f"{d}/url.txt").read().startswith(os.path.join(d, "cache")))  # the player was given the local file
+            p.kill()
+        finally:
+            httpd.shutdown()
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class SshTests(unittest.TestCase):
     def setUp(self):
         self.agent = load_agent(tempfile.mkdtemp(prefix="uctest-"))
@@ -387,6 +562,17 @@ esac
         self.agent.restore_audio([usb1, "alsa_output.usb-Amp-01.analog-stereo"])
         self.assertIn("pactl set-default-sink undertow_combined", open(self.log).read())
         self.post("/api/audio/select", {"name": usb1})
+
+    def test_the_output_delay_is_checked_applied_and_remembered(self):
+        s, j, _ = self.post("/api/settings", {"delay_ms": "180"})
+        self.assertEqual((s, j["delay_ms"]), (200, 180))
+        self.assertEqual(self.player.delay_ms, 180)
+        self.assertEqual(self.req("GET", "/api/state")[1]["sync"]["delay_ms"], 180)
+        self.assertEqual(self.post("/api/settings", {"delay_ms": 99999})[1]["delay_ms"], 2000)  # kept within bounds
+        self.assertEqual(self.post("/api/settings", {"delay_ms": -99999})[1]["delay_ms"], -1000)
+        self.assertEqual(self.post("/api/settings", {"delay_ms": "abc"})[0], 400)
+        self.assertEqual(self.agent.load_web()["delay_ms"], -1000)  # survives a restart
+        self.post("/api/settings", {"delay_ms": 0})
 
     def test_tv_settings_are_checked_and_saved(self):
         s, j, _ = self.post("/api/settings", {"tv": {"name": "Den <b>", "layout": "split", "accent": "#112233", "theme": "evil", "blur": False, "clock": "yes", "idle": "blank"}})

@@ -56,7 +56,20 @@ TV page:       http://192.168.1.50:8765/tv?key=...
 - It can control playback, Bluetooth, the sound output and the TV look. It cannot change `commands.ini` or run anything you did not write there. Pages from other websites cannot drive it (header, origin and host checks), and wrong keys are slowed down.
 - The page files come from your Undertow (`/__off/connect/ui/`), are cached next to the pairing, and a `ui` folder next to the script (a clone of this repository) is used first. If the receiver has not been able to download them yet, the page says so.
 
-## 5. Started over SSH? Use tmux
+## 5. Groups: several receivers playing together
+
+In Monochrome's speaker menu choose **Make a group…**, name it and tick two or more of your devices (a Pi in the kitchen and one in the living room, say). A group is picked like a device, and every member plays the same song at the same moment.
+
+How the timing works (the idea is the same as BitChord's "listen together": the state is an anchor, not "play now"):
+
+- Each receiver measures its distance to your server: four quick exchanges at start, then one every 15 seconds. Each exchange notes when the server received and sent the message (NTP style), and the one with the **shortest round trip** among the last 12 wins. The receiver reports its round trip.
+- A group command says "start at this second **at this server time**", about 2.5 seconds ahead (more if a member is far away: twice the longest round trip plus 1.5 s, at most 8 s). Every member **downloads the song first**, waits for its own clock to reach that time, and starts. A member that is late starts further into the song instead of behind.
+- Pause tells everyone the exact second to stop on, and resume, seek and next use the same shared start time. A member that is offline is skipped, and the group never waits for it.
+- Audio still comes only from your Undertow. The server fetches a song from TIDAL (or your Subsonic server) once and every member downloads that copy from it, in the original quality, with no conversion. No device ever talks to TIDAL.
+- **Output delay:** on a receiver's control page (Speakers tab) a slider starts that output earlier. Bluetooth usually needs 100 to 300 ms; listen to two receivers side by side and adjust until the echo is gone. It is saved.
+- What to expect: this puts receivers within a few tens of milliseconds of each other on a good network, which is right for different rooms. It is not sample-locked and there is no drift correction during a song (the next song, pause or seek starts everyone together again), so for speakers in the **same** room, keep them on one Pi with USB outputs (section 4). Measured only between two receivers on one computer (about 1 ms apart); across real networks and Bluetooth speakers it is untested.
+
+## 6. Started over SSH? Use tmux
 
 If you start the receiver in an SSH window, it is killed when that window closes or the connection drops, and the speaker goes quiet. The receiver notices SSH (`SSH_CONNECTION`) and warns you, in the terminal and on the control page, unless it is already inside tmux, screen or a systemd service:
 
@@ -65,9 +78,9 @@ tmux new -s music
 python3 undertow-connect.py
 ```
 
-Leave with `Ctrl+b` then `d`; come back with `tmux attach -t music`. For starting at every boot, see the next section.
+Leave with `Ctrl+b` then `d`; come back with `tmux attach -t music`. For starting at every boot, see the last section.
 
-## 6. Run at boot
+## 7. Run at boot
 
 ```bash
 python3 undertow-connect.py --print-systemd
