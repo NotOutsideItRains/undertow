@@ -32,6 +32,16 @@ cat .setup-code
 
 **The TIDAL backend.** Undertow talks to TIDAL through [binimum/hifi-api](https://github.com/binimum/hifi-api), a separate project that is not part of this repository. Clone it into `hifi-api/` next to `server.mjs`, make a virtual environment in `hifi-api/.venv` with its requirements, and log in to TIDAL from the admin page. Undertow starts and restarts it for you. To use one that is already running somewhere else, set `HIFI_API_URL` (for example `HIFI_API_URL=http://127.0.0.1:8000 node server.mjs`).
 
+**Docker.** The image has everything in it: Node, ffmpeg, yt-dlp for videos and hifi-api, so there is nothing to clone or install. It is built for `amd64` and `arm64` (a Raspberry Pi works) and published to GitHub Packages.
+
+```bash
+docker compose up -d                 # uses docker-compose.yml: port 7000, state in the undertow-data volume
+docker compose logs undertow         # shows the first-run setup code
+docker exec undertow cat /data/.setup-code
+```
+
+Or without compose: `docker run -d -p 7000:7000 -v undertow-data:/data ghcr.io/notoutsideitrains/undertow:latest`. Everything that changes (users, TIDAL logins, caches) is in `/data`, so keep that volume; the image itself can be thrown away and replaced to update (`docker compose pull && docker compose up -d`). The settings below (`PUBLIC_URL`, `PLAYER_HOST` and so on) are environment variables in `docker-compose.yml`. To build it yourself, use `build: .` in the compose file or `docker build -t undertow .`. A tag like `v1.2.3` publishes `:1.2.3` and `:latest` (`.github/workflows/docker.yml`); pushes to `main` publish `:edge`. yt-dlp is pinned in `tools/venv-requirements.txt` and changes with a new image.
+
 **Run it all the time (systemd).** Save this as `/etc/systemd/system/undertow.service` (change the path and user):
 
 ```ini

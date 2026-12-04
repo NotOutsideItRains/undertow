@@ -48,3 +48,19 @@ updates:
       day: "saturday"
     open-pull-requests-limit: 5
     labels: ["dependencies"]
+
+  # the GitHub Actions in .github/workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+    labels: ["dependencies"]
+
+  # the base images in the Dockerfile (Node and Debian)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+    labels: ["dependencies"]

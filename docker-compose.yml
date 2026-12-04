@@ -1,0 +1,20 @@
+# docker compose up -d
+# Then open http://localhost:7000 (the first-run setup code is printed by:  docker compose logs undertow)
+services:
+  undertow:
+    image: ghcr.io/notoutsideitrains/undertow:latest
+    # build: .            # use this instead of "image:" to build from this checkout
+    container_name: undertow
+    restart: unless-stopped
+    ports:
+      - "7000:7000"
+    volumes:
+      - undertow-data:/data     # users, TIDAL logins, caches: keep this
+    environment:
+      # Your public address, if you put it online behind HTTPS (needed for BitChord/Eclipse and the player):
+      # PUBLIC_URL: https://music.example.com
+      # PLAYER_HOST: player.example.com
+      # TRUSTED_PROXIES: 172.16.0.0/12      # your reverse proxy's address, so real client IPs are logged
+      TZ: UTC
+volumes:
+  undertow-data:
