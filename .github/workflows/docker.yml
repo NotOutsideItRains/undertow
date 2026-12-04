@@ -1,6 +1,6 @@
 # Builds the Docker image and publishes it to GitHub Packages (ghcr.io/<owner>/undertow).
-#   - a tag like v1.2.3  -> :1.2.3, :1.2 and :latest
-#   - a push to main     -> :edge
+#   - a push to main     -> :latest
+#   - a tag like v1.2.3  -> :1.2.3, :1.2 (and :latest)
 #   - pull requests      -> built only (nothing is pushed)
 name: Docker image
 on:
@@ -37,7 +37,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=edge,branch=main
+            type=raw,value=latest,enable={{is_default_branch}}
           labels: |
             org.opencontainers.image.title=Undertow
             org.opencontainers.image.description=Self-hosted TIDAL music server and player

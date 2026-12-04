@@ -64,3 +64,7 @@ updates:
       interval: "weekly"
       day: "saturday"
     labels: ["dependencies"]
+    ignore:
+      # stay on the Node line the server is tested on; move up by hand (change the Dockerfile) when it has been tried
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
