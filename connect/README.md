@@ -69,7 +69,27 @@ How the timing works (the idea is the same as BitChord's "listen together": the 
 - **Output delay:** on a receiver's control page (Speakers tab) a slider starts that output earlier. Bluetooth usually needs 100 to 300 ms; listen to two receivers side by side and adjust until the echo is gone. It is saved.
 - What to expect: this puts receivers within a few tens of milliseconds of each other on a good network, which is right for different rooms. It is not sample-locked and there is no drift correction during a song (the next song, pause or seek starts everyone together again), so for speakers in the **same** room, keep them on one Pi with USB outputs (section 4). Measured only between two receivers on one computer (about 1 ms apart); across real networks and Bluetooth speakers it is untested.
 
-## 6. Started over SSH? Use tmux
+## 6. DLNA / UPnP: play to it from foobar2000 and other players
+
+Turn on **DLNA** and the receiver shows up on your network as a UPnP/DLNA speaker (a "MediaRenderer"), so players that can send music to such a speaker can play to it too:
+
+```bash
+python3 undertow-connect.py --dlna        # for this run; or use the switch on the control page's Device tab, which is remembered
+```
+
+It is **off by default**. The receiver keeps working as an Undertow device at the same time. A DLNA song and an Undertow song never play together: the newest one takes over.
+
+- **foobar2000**: install the [foo_out_upnp](https://foobar2000.org/components/view/foo_out_upnp) component ("UPnP MediaRenderer Output"), then pick your receiver under *Preferences, Playback, Output*, or with the Output Switcher in the toolbar. foobar2000 serves the song itself and the receiver plays it from there, so the PC must stay on.
+- **Others**: any player that can send music to a UPnP/DLNA speaker should list it by the receiver's name, for example BubbleUPnP or VLC (Playback, Renderer). For a player that wants an address instead of finding it by itself, use `http://<the Pi's address>:49152/dlna/desc.xml` (`--dlna-port` changes the port).
+- What works: play, pause, seek, stop, volume and mute, the next song from the controller (it starts as soon as the first one ends, with a short gap, not gapless), and the title, artist and album shown on the control page and the TV page (the cover only if the player gives an `https` address). Songs play through your own `play` command in `commands.ini` like any other, in whatever format the player sends.
+- **Quality is the sender's**: Undertow's own path plays the original file; with DLNA the player decides. foobar2000's output component sends what foobar2000 decoded, in a format your Pi can play (check the player's settings for the format).
+- It uses UDP port 1900 (finding it) and TCP port 49152 (control): open them if the Pi has a firewall. Controllers need to be on the same network (the same subnet, for finding it).
+
+**Safety.** DLNA has no passwords, so while it is on, any computer on your network can make the receiver play something. What the code does about that: it only listens to private addresses (your own network, never the internet); a controller can only give it an `http(s)` address to play (no files, no other schemes), which reaches your play command only in `UC_URL`, never pasted into a command line; a web page cannot drive it (a browser cannot send these requests without a header that this refuses to answer); events go only back to the computer that asked; and the Undertow server can never tell it to play a DLNA address (those commands are internal and dropped if the server sends them). Leave DLNA off if you do not trust the network, and use it only on a network you do.
+
+Not done: playing from your Undertow account to *other people's* DLNA speakers (this is the receiver side only), a DLNA media server (the receiver does not share any files), and Sendspin. Tested with an independent UPnP client library and the unit tests (`connect/test_dlna.py`); not yet tried with foobar2000 or other real players, so a player may behave in a way the tests did not cover.
+
+## 7. Started over SSH? Use tmux
 
 If you start the receiver in an SSH window, it is killed when that window closes or the connection drops, and the speaker goes quiet. The receiver notices SSH (`SSH_CONNECTION`) and warns you, in the terminal and on the control page, unless it is already inside tmux, screen or a systemd service:
 
@@ -80,7 +100,7 @@ python3 undertow-connect.py
 
 Leave with `Ctrl+b` then `d`; come back with `tmux attach -t music`. For starting at every boot, see the last section.
 
-## 7. Run at boot
+## 8. Run at boot
 
 ```bash
 python3 undertow-connect.py --print-systemd

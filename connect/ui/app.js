@@ -75,8 +75,22 @@ function info() {
   }
   const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Clock match with the server", st.sync && st.sync.clock ? "round trip " + st.sync.clock.rtt + " ms" : "measuring"], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
   $("info").replaceChildren(...rows.map(([k, v]) => { const li = document.createElement("md-list-item"); const h = document.createElement("div"); h.slot = "headline"; h.textContent = v; const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = k; li.append(h, s); return li; }));
+  dlnaInfo();
   const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
 }
+// ---- DLNA
+let dlnaBusy = false;
+function dlnaInfo() {
+  const d = st.dlna; if (!d || dlnaBusy) return;
+  $("dlna").selected = d.on;
+  $("dlnaText").textContent = d.on ? "On: it shows up as \u201c" + d.name + "\u201d in DLNA players" + (d.discovery ? "" : " (they cannot find it by themselves; address " + d.address + ")") : "Off";
+  $("dlnaWarn").hidden = !d.error; $("dlnaWarn").textContent = d.error || "";
+}
+$("dlna").addEventListener("change", async (e) => {
+  dlnaBusy = true;
+  try { st.dlna = await api("dlna", { on: e.target.selected }); toast(st.dlna.on ? "DLNA is on." : "DLNA is off."); } catch (er) { toast(er.message); try { st.dlna = await api("dlna"); } catch {} }
+  dlnaBusy = false; dlnaInfo();
+});
 let pollOk = true;
 async function poll() {
   try { st = await api("state"); render(); setLink(true); if (st.job.busy || lastJobBusy) jobUpdate(st.job); } catch (e) { setLink(false, e.message); }

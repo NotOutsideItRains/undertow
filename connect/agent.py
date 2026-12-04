@@ -10,7 +10,7 @@
 
 Needs Python 3.8+ (standard library only) and a player: mpv (best) or ffplay. Nothing else is installed.
 
-What it may be told: play (an address and a start second), pause, resume, seek, volume, stop. The server never sends it anything to run. The commands it
+What it may be told by your Undertow: play (an address and a start second), pause, resume, seek, volume, stop. (With --dlna it also takes songs from DLNA/UPnP players on your own network, see below.) The server never sends it anything to run. The commands it
 runs are YOUR shell commands in commands.ini (see the file it creates next to the pairing). The values it is told (the song's address, the start second,
 the volume, the title) are handed to those commands in environment variables (UC_URL, UC_POS, UC_DUR, UC_VOL, UC_TITLE) and are never pasted into a
 command line, so a song with a clever name cannot run anything. Use them in double quotes, as the examples do.
@@ -19,8 +19,11 @@ import argparse
 import configparser
 import collections
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -33,10 +36,13 @@ import time
 import urllib.error
 import urllib.request
 import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xesc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from queue import Queue, Empty
 
-VERSION = "2.0"
+VERSION = "2.1"
 PAIR_WAIT = 600  # seconds the code stays valid
 IDLE_SECONDS = 300  # a quiet spell after which "after" runs and the next song runs "before" again
 CONFIG_DIR = os.environ.get("UC_CONFIG_DIR") or os.environ.get("MC_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".config", "undertow-connect")
@@ -206,7 +212,7 @@ def read_commands():
 
 def default_play():
     if shutil.which("mpv"):
-        return 'mpv --no-video --no-terminal --really-quiet --start="$UC_POS" --volume="$UC_VOL" "$UC_URL"'
+        return 'mpv --no-video --no-terminal --really-quiet --ytdl=no --start="$UC_POS" --volume="$UC_VOL" "$UC_URL"'
     if shutil.which("ffplay"):
         return 'ffplay -nodisp -autoexit -loglevel error -ss "$UC_POS" "$UC_URL"'
     return ""
@@ -346,6 +352,7 @@ class Player:
         self.t0 = None
         self.playing = False
         self.ended = 0
+        self.finished = 0  # songs a DLNA controller started that have ended: kept apart from `ended`, which makes the Undertow server move on to its next song
         self.error = None
         self.volume = volume
         self.stderr_tail = b""
@@ -431,10 +438,16 @@ class Player:
         if not self.playing:
             return False
         code = p.returncode
+        dlna = bool(self.track and self.track.get("dlna"))
         if code == 0:
-            self.ended += 1
+            if dlna:
+                self.finished += 1
+            else:
+                self.ended += 1
             self.base = self.track["dur"] if self.track and self.track["dur"] else self.pos()
         else:
+            if dlna:
+                self.finished += 1
             self.base = self.pos()
             self.error = f"The player stopped ({code}): " + self.stderr_tail.decode(errors="replace").strip().splitlines()[-1:][0] if self.stderr_tail.strip() else f"The player stopped ({code})"
         self.playing = False
@@ -538,13 +551,35 @@ class Player:
             self.gen += 1
             self.kill()
             self.playing, self.pending = False, False
-            self.ended += 1
+            if self.track.get("dlna"):
+                self.finished += 1
+            else:
+                self.ended += 1
             self.base = self.track["dur"] or self.base
-        elif a == "stop":
+        elif a == "stop" or a == "dlna_stop":
             self.gen += 1
             self.kill()
             self.playing, self.pending = False, False
             self.track, self.base = None, 0.0
+        elif a == "play_url":
+            # Only the DLNA part of this program puts this on the queue (the poller drops it if the server ever sends it): an http(s) address from a controller on your network.
+            url = str(c.get("url", ""))
+            if not media_url_ok(url):
+                log("refused an address from a DLNA controller that is not http(s)")
+                return
+            i = c.get("info") if isinstance(c.get("info"), dict) else {}
+            title = str(i.get("title", ""))[:120]
+            self.track = {"id": "dlna:" + hashlib.sha1(url.encode()).hexdigest()[:12], "url": url, "dur": clean_num(i.get("dur"), 86400), "title": title, "song": title,
+                          "artist": str(i.get("artist", ""))[:120], "album": str(i.get("album", ""))[:120], "cover": clean_cover(i.get("cover")), "dlna": True}
+            self.gen += 1
+            self.start(clean_num(c.get("pos"), 86400))
+            log("playing from a DLNA controller:", title or "a stream")
+
+    @locked
+    def dlna_view(self):
+        t = self.track or {}
+        return {"dlna": bool(t.get("dlna")), "url": t.get("url", ""), "playing": self.playing or self.pending, "pos": self.pos(), "dur": t.get("dur", 0),
+                "finished": self.finished, "error": self.error, "volume": self.volume}
 
     @locked
     def about(self):
@@ -804,6 +839,938 @@ def bt_simple_job(verb, mac):
 
 
 # ---------------------------------------------------------------------------------------------------------------- the web page
+# ---------------------------------------------------------------------------------------------------------------- DLNA / UPnP
+# Makes this receiver show up on your network as a "MediaRenderer", so players that speak DLNA/UPnP (foobar2000 with its UPnP output component,
+# BubbleUPnP, VLC, "cast to device" in some Android apps) can play to it. It is OFF until you turn it on (--dlna, or the switch on the control page).
+#
+# DLNA has no passwords. So: only computers on your own network (private addresses) are listened to, a controller can only hand the receiver an
+# http(s) address to play (never a file or anything else), nothing a controller sends is ever put in a command line (the address reaches your play
+# command in UC_URL, like every other song), and a web page cannot drive it (a browser cannot make these requests without a header this refuses).
+# Anyone on your network CAN make it play something while it is on: leave it off if you do not trust that network.
+DLNA_PORT = 49152
+SSDP_GROUP, SSDP_PORT = "239.255.255.250", 1900
+UPNP_SERVER = "Linux/5.0 UPnP/1.0 UndertowConnect/" + VERSION
+DEVICE_TYPE = "urn:schemas-upnp-org:device:MediaRenderer:1"
+SERVICES = {  # name -> (service type, service id)
+    "AVTransport": ("urn:schemas-upnp-org:service:AVTransport:1", "urn:upnp-org:serviceId:AVTransport"),
+    "RenderingControl": ("urn:schemas-upnp-org:service:RenderingControl:1", "urn:upnp-org:serviceId:RenderingControl"),
+    "ConnectionManager": ("urn:schemas-upnp-org:service:ConnectionManager:1", "urn:upnp-org:serviceId:ConnectionManager"),
+}
+SINK_TYPES = ["audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/flac", "audio/x-flac", "audio/ogg", "audio/x-ogg", "application/ogg", "audio/opus", "audio/wav", "audio/x-wav",
+              "audio/wave", "audio/aac", "audio/aacp", "audio/mp4", "audio/x-m4a", "audio/x-ms-wma", "audio/L16;rate=44100;channels=2", "audio/L16;rate=48000;channels=2"]
+SINK_INFO = ",".join(f"http-get:*:{t}:*" for t in SINK_TYPES)
+
+AVT_ACTIONS = {  # name -> (in arguments, out arguments), each (argument, related state variable)
+    "SetAVTransportURI": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("CurrentURI", "AVTransportURI"), ("CurrentURIMetaData", "AVTransportURIMetaData")], []),
+    "SetNextAVTransportURI": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("NextURI", "NextAVTransportURI"), ("NextURIMetaData", "NextAVTransportURIMetaData")], []),
+    "GetMediaInfo": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("NrTracks", "NumberOfTracks"), ("MediaDuration", "CurrentMediaDuration"), ("CurrentURI", "AVTransportURI"),
+                     ("CurrentURIMetaData", "AVTransportURIMetaData"), ("NextURI", "NextAVTransportURI"), ("NextURIMetaData", "NextAVTransportURIMetaData"),
+                     ("PlayMedium", "PlaybackStorageMedium"), ("RecordMedium", "RecordStorageMedium"), ("WriteStatus", "RecordMediumWriteStatus")]),
+    "GetTransportInfo": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("CurrentTransportState", "TransportState"), ("CurrentTransportStatus", "TransportStatus"), ("CurrentSpeed", "TransportPlaySpeed")]),
+    "GetPositionInfo": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("Track", "CurrentTrack"), ("TrackDuration", "CurrentTrackDuration"), ("TrackMetaData", "CurrentTrackMetaData"),
+                      ("TrackURI", "CurrentTrackURI"), ("RelTime", "RelativeTimePosition"), ("AbsTime", "AbsoluteTimePosition"), ("RelCount", "RelativeCounterPosition"),
+                      ("AbsCount", "AbsoluteCounterPosition")]),
+    "GetDeviceCapabilities": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("PlayMedia", "PossiblePlaybackStorageMedia"), ("RecMedia", "PossibleRecordStorageMedia"),
+                              ("RecQualityModes", "PossibleRecordQualityModes")]),
+    "GetTransportSettings": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("PlayMode", "CurrentPlayMode"), ("RecQualityMode", "CurrentRecordQualityMode")]),
+    "Stop": ([("InstanceID", "A_ARG_TYPE_InstanceID")], []),
+    "Play": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Speed", "TransportPlaySpeed")], []),
+    "Pause": ([("InstanceID", "A_ARG_TYPE_InstanceID")], []),
+    "Seek": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Unit", "A_ARG_TYPE_SeekMode"), ("Target", "A_ARG_TYPE_SeekTarget")], []),
+    "Next": ([("InstanceID", "A_ARG_TYPE_InstanceID")], []),
+    "Previous": ([("InstanceID", "A_ARG_TYPE_InstanceID")], []),
+    "SetPlayMode": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("NewPlayMode", "CurrentPlayMode")], []),
+    "GetCurrentTransportActions": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("Actions", "CurrentTransportActions")]),
+}
+AVT_VARS = [  # (name, type, sends events, allowed values)
+    ("TransportState", "string", False, ["STOPPED", "PAUSED_PLAYBACK", "PLAYING", "TRANSITIONING", "NO_MEDIA_PRESENT"]), ("TransportStatus", "string", False, ["OK", "ERROR_OCCURRED"]),
+    ("PlaybackStorageMedium", "string", False, None), ("RecordStorageMedium", "string", False, None), ("PossiblePlaybackStorageMedia", "string", False, None),
+    ("PossibleRecordStorageMedia", "string", False, None), ("CurrentPlayMode", "string", False, ["NORMAL"]), ("TransportPlaySpeed", "string", False, ["1"]),
+    ("RecordMediumWriteStatus", "string", False, None), ("CurrentRecordQualityMode", "string", False, None), ("PossibleRecordQualityModes", "string", False, None),
+    ("NumberOfTracks", "ui4", False, None), ("CurrentTrack", "ui4", False, None), ("CurrentTrackDuration", "string", False, None), ("CurrentMediaDuration", "string", False, None),
+    ("CurrentTrackMetaData", "string", False, None), ("CurrentTrackURI", "string", False, None), ("AVTransportURI", "string", False, None), ("AVTransportURIMetaData", "string", False, None),
+    ("NextAVTransportURI", "string", False, None), ("NextAVTransportURIMetaData", "string", False, None), ("RelativeTimePosition", "string", False, None),
+    ("AbsoluteTimePosition", "string", False, None), ("RelativeCounterPosition", "i4", False, None), ("AbsoluteCounterPosition", "ui4", False, None),
+    ("CurrentTransportActions", "string", False, None), ("LastChange", "string", True, None), ("A_ARG_TYPE_SeekMode", "string", False, ["REL_TIME", "ABS_TIME", "TRACK_NR"]),
+    ("A_ARG_TYPE_SeekTarget", "string", False, None), ("A_ARG_TYPE_InstanceID", "ui4", False, None),
+]
+RCS_ACTIONS = {
+    "ListPresets": ([("InstanceID", "A_ARG_TYPE_InstanceID")], [("CurrentPresetNameList", "PresetNameList")]),
+    "SelectPreset": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("PresetName", "A_ARG_TYPE_PresetName")], []),
+    "GetMute": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Channel", "A_ARG_TYPE_Channel")], [("CurrentMute", "Mute")]),
+    "SetMute": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Channel", "A_ARG_TYPE_Channel"), ("DesiredMute", "Mute")], []),
+    "GetVolume": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Channel", "A_ARG_TYPE_Channel")], [("CurrentVolume", "Volume")]),
+    "SetVolume": ([("InstanceID", "A_ARG_TYPE_InstanceID"), ("Channel", "A_ARG_TYPE_Channel"), ("DesiredVolume", "Volume")], []),
+}
+RCS_VARS = [("LastChange", "string", True, None), ("PresetNameList", "string", False, None), ("Mute", "boolean", False, None), ("Volume", "ui2", False, None),
+            ("A_ARG_TYPE_Channel", "string", False, ["Master"]), ("A_ARG_TYPE_InstanceID", "ui4", False, None), ("A_ARG_TYPE_PresetName", "string", False, ["FactoryDefaults"])]
+CM_ACTIONS = {
+    "GetProtocolInfo": ([], [("Source", "SourceProtocolInfo"), ("Sink", "SinkProtocolInfo")]),
+    "GetCurrentConnectionIDs": ([], [("ConnectionIDs", "CurrentConnectionIDs")]),
+    "GetCurrentConnectionInfo": ([("ConnectionID", "A_ARG_TYPE_ConnectionID")], [("RcsID", "A_ARG_TYPE_RcsID"), ("AVTransportID", "A_ARG_TYPE_AVTransportID"),
+                                 ("ProtocolInfo", "A_ARG_TYPE_ProtocolInfo"), ("PeerConnectionManager", "A_ARG_TYPE_ConnectionManager"),
+                                 ("PeerConnectionID", "A_ARG_TYPE_ConnectionID"), ("Direction", "A_ARG_TYPE_Direction"), ("Status", "A_ARG_TYPE_ConnectionStatus")]),
+}
+CM_VARS = [("SourceProtocolInfo", "string", True, None), ("SinkProtocolInfo", "string", True, None), ("CurrentConnectionIDs", "string", True, None),
+           ("A_ARG_TYPE_ConnectionStatus", "string", False, ["OK", "ContentFormatMismatch", "InsufficientBandwidth", "UnreliableChannel", "Unknown"]),
+           ("A_ARG_TYPE_ConnectionManager", "string", False, None), ("A_ARG_TYPE_Direction", "string", False, ["Input", "Output"]), ("A_ARG_TYPE_ProtocolInfo", "string", False, None),
+           ("A_ARG_TYPE_ConnectionID", "i4", False, None), ("A_ARG_TYPE_AVTransportID", "i4", False, None), ("A_ARG_TYPE_RcsID", "i4", False, None)]
+SPEC = {"AVTransport": (AVT_ACTIONS, AVT_VARS), "RenderingControl": (RCS_ACTIONS, RCS_VARS), "ConnectionManager": (CM_ACTIONS, CM_VARS)}
+
+
+def scpd_xml(service):
+    actions, variables = SPEC[service]
+    out = ['<?xml version="1.0" encoding="utf-8"?><scpd xmlns="urn:schemas-upnp-org:service-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>']
+    for name, (ins, outs) in actions.items():
+        out.append(f"<action><name>{name}</name><argumentList>")
+        for direction, args in (("in", ins), ("out", outs)):
+            for arg, var in args:
+                out.append(f"<argument><name>{arg}</name><direction>{direction}</direction><relatedStateVariable>{var}</relatedStateVariable></argument>")
+        out.append("</argumentList></action>")
+    out.append("</actionList><serviceStateTable>")
+    for name, typ, events, allowed in variables:
+        out.append(f'<stateVariable sendEvents="{"yes" if events else "no"}"><name>{name}</name><dataType>{typ}</dataType>')
+        if allowed:
+            out.append("<allowedValueList>" + "".join(f"<allowedValue>{v}</allowedValue>" for v in allowed) + "</allowedValueList>")
+        if name == "Volume":
+            out.append("<allowedValueRange><minimum>0</minimum><maximum>100</maximum><step>1</step></allowedValueRange>")
+        out.append("</stateVariable>")
+    out.append("</serviceStateTable></scpd>")
+    return "".join(out)
+
+
+def fmt_time(sec):
+    sec = max(0, int(sec or 0))
+    return f"{sec // 3600}:{sec // 60 % 60:02d}:{sec % 60:02d}"
+
+
+TIME_RE = re.compile(r"^([+-]?)(\d{1,5}):(\d{2}):(\d{2})(\.\d+)?$")
+
+
+def parse_time(s):
+    """'H:MM:SS' (or with a fraction) to seconds; None if it is not a time (or negative)."""
+    m = TIME_RE.match(str(s or "").strip())
+    if not m or m.group(1) == "-" or int(m.group(3)) > 59 or int(m.group(4)) > 59:
+        return None
+    return int(m.group(2)) * 3600 + int(m.group(3)) * 60 + int(m.group(4)) + (float(m.group(5)) if m.group(5) else 0.0)
+
+
+def private_ip(addr):
+    """Is this a computer on your own network (or this one)? Only those are listened to."""
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%")[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def media_url_ok(u):
+    """What a controller may ask us to play: an http(s) address, nothing else (no file:, no devices, no odd characters)."""
+    u = str(u or "")
+    if not (0 < len(u) <= 2000) or any(ord(c) < 33 or ord(c) == 127 or c in "\"'<>\\" for c in u):
+        return False
+    try:
+        p = urllib.parse.urlsplit(u)
+        return p.scheme in ("http", "https") and bool(p.hostname)
+    except ValueError:
+        return False
+
+
+def parse_didl(meta):
+    """Title, artist, album, cover and length out of the DIDL-Lite text a controller sends with a song. Anything odd gives {}."""
+    info = {}
+    meta = str(meta or "")
+    if not meta.strip() or len(meta) > 40000:
+        return info
+    try:
+        root = ET.fromstring(meta)
+    except ET.ParseError:
+        return info
+    DC, UP = "{http://purl.org/dc/elements/1.1/}", "{urn:schemas-upnp-org:metadata-1-0/upnp/}"
+    item = next((e for e in root.iter() if e.tag.endswith("}item") or e.tag == "item"), root)
+
+    def text(*tags):
+        for t in tags:
+            e = item.find(t)
+            if e is not None and (e.text or "").strip():
+                return re.sub(r"[\x00-\x1f]", "", e.text.strip())[:120]
+        return ""
+    info["title"] = text(DC + "title")
+    info["artist"] = text(UP + "artist", DC + "creator")
+    info["album"] = text(UP + "album")
+    art = text(UP + "albumArtURI")
+    info["cover"] = clean_cover(art)
+    for r in item.iter():
+        if (r.tag.endswith("}res") or r.tag == "res") and r.get("duration"):
+            d = parse_time(r.get("duration"))
+            if d:
+                info["dur"] = d
+                break
+    return {k: v for k, v in info.items() if v}
+
+
+def local_ips():
+    ips = {lan_ip()}
+    try:
+        for r in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(r[4][0])
+    except OSError:
+        pass
+    found = sorted(i for i in ips if not i.startswith("127."))
+    return found or ["127.0.0.1"]
+
+
+def local_ip_for(peer):
+    """The address of this computer that the peer can reach (what goes in LOCATION)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((peer, 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return lan_ip()
+
+
+class Upnp(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code, self.text = code, text
+
+
+def soap_reply(action, service_type, outs):
+    body = "".join(f"<{k}>{xesc(str(v))}</{k}>" for k, v in outs.items())
+    return ('<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+            f'<s:Body><u:{action}Response xmlns:u="{service_type}">{body}</u:{action}Response></s:Body></s:Envelope>')
+
+
+def soap_fault(code, text):
+    return ('<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><s:Fault>'
+            f'<faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>{code}</errorCode>'
+            f'<errorDescription>{xesc(text)}</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>')
+
+
+def parse_soap(body):
+    """(action name, {argument: text}) out of a SOAP request; raises ValueError for anything that is not one."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise ValueError("not XML") from e
+    b = next((e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "Body"), None)
+    if b is None or len(b) != 1:
+        raise ValueError("no action")
+    act = b[0]
+    return act.tag.rsplit("}", 1)[-1], {c.tag.rsplit("}", 1)[-1]: (c.text or "") for c in act}
+
+
+def ssdp_targets(udn):
+    """Every (NT/ST, USN) pair this device answers to."""
+    t = [("upnp:rootdevice", f"uuid:{udn}::upnp:rootdevice"), (f"uuid:{udn}", f"uuid:{udn}"), (DEVICE_TYPE, f"uuid:{udn}::{DEVICE_TYPE}")]
+    t += [(st, f"uuid:{udn}::{st}") for st, _ in SERVICES.values()]
+    return t
+
+
+def ssdp_answer(st, location, udn):
+    """The unicast answers to an M-SEARCH for `st` (a list of ready-to-send packets)."""
+    date = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime())
+    return [(f"HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nDATE: {date}\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: {UPNP_SERVER}\r\nST: {nt}\r\nUSN: {usn}\r\n\r\n").encode()
+            for nt, usn in ssdp_targets(udn) if st in ("ssdp:all", nt)]
+
+
+def ssdp_notify(kind, location, udn):
+    """The multicast NOTIFY packets: kind is 'alive' or 'byebye'."""
+    out = []
+    for nt, usn in ssdp_targets(udn):
+        head = f"NOTIFY * HTTP/1.1\r\nHOST: {SSDP_GROUP}:{SSDP_PORT}\r\nNT: {nt}\r\nNTS: ssdp:{kind}\r\nUSN: {usn}\r\n"
+        if kind == "alive":
+            head += f"CACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nSERVER: {UPNP_SERVER}\r\n"
+        out.append((head + "\r\n").encode())
+    return out
+
+
+class Ssdp:
+    """Answers "who is a MediaRenderer?" searches and announces itself, so controllers find the receiver by themselves."""
+
+    def __init__(self, dlna, port=SSDP_PORT, join=True, max_delay=3.0):
+        self.d, self.port, self.join, self.max_delay = dlna, port, join, max_delay
+        self.sock = None
+        self.stopped = threading.Event()
+        self.hits = {}
+
+    def start(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
+        s.bind(("", self.port))
+        self.port = s.getsockname()[1]
+        if self.join:
+            joined = 0
+            for ip in local_ips():
+                try:
+                    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(SSDP_GROUP) + socket.inet_aton(ip))
+                    joined += 1
+                except OSError:
+                    pass
+            if not joined:
+                try:
+                    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(SSDP_GROUP) + socket.inet_aton("0.0.0.0"))
+                except OSError as e:
+                    log("DLNA: could not join the discovery group (", e, "): controllers may not find this receiver by themselves")
+        s.settimeout(1.0)
+        self.sock = s
+        threading.Thread(target=self.listen, daemon=True).start()
+        if self.join:
+            threading.Thread(target=self.announce_loop, daemon=True).start()
+
+    def stop(self):
+        self.stopped.set()
+        if self.join:
+            self.announce("byebye")
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def allowed(self, ip):
+        """Private senders only, and at most 20 answers per sender per 10 seconds (so it cannot be used to bounce traffic at someone)."""
+        if not private_ip(ip):
+            return False
+        now = time.monotonic()
+        xs = [t for t in self.hits.get(ip, []) if now - t < 10]
+        if len(xs) >= 20:
+            self.hits[ip] = xs
+            return False
+        xs.append(now)
+        self.hits[ip] = xs
+        if len(self.hits) > 500:
+            self.hits = {k: v for k, v in self.hits.items() if v and now - v[-1] < 10}
+        return True
+
+    def listen(self):
+        while not self.stopped.is_set():
+            try:
+                data, addr = self.sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                self.handle(data, addr)
+            except Exception as e:
+                log("DLNA: discovery request failed:", e)
+
+    def handle(self, data, addr):
+        lines = data.decode("latin-1", "replace").split("\r\n")
+        if not lines or not lines[0].upper().startswith("M-SEARCH"):
+            return
+        h = {}
+        for ln in lines[1:]:
+            k, _, v = ln.partition(":")
+            if _:
+                h[k.strip().upper()] = v.strip()
+        if "ssdp:discover" not in h.get("MAN", "").lower() or not self.allowed(addr[0]):
+            return
+        location = f"http://{local_ip_for(addr[0])}:{self.d.port}/dlna/desc.xml"
+        packets = ssdp_answer(h.get("ST", ""), location, self.d.uuid)
+        try:
+            mx = max(1, min(int(h.get("MX", "1")), 5))
+        except ValueError:
+            mx = 1
+        delay = random.uniform(0, min(mx, self.max_delay) * 0.8) if self.max_delay else 0
+
+        def send():
+            for p in packets:
+                try:
+                    self.sock.sendto(p, addr)
+                except OSError:
+                    pass
+        if delay:
+            threading.Timer(delay, send).start()
+        else:
+            send()
+
+    def announce(self, kind):
+        for ip in local_ips():
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                for p in ssdp_notify(kind, f"http://{ip}:{self.d.port}/dlna/desc.xml", self.d.uuid):
+                    s.sendto(p, (SSDP_GROUP, SSDP_PORT))
+                s.close()
+            except OSError:
+                pass
+
+    def announce_loop(self):
+        self.announce("alive")
+        self.stopped.wait(1.0)
+        self.announce("alive")
+        while not self.stopped.wait(900):
+            self.announce("alive")
+
+
+class Dlna:
+    """The UPnP side: the device description, the three services (SOAP) and their events, on one little web server."""
+
+    def __init__(self, ctx, port=DLNA_PORT, host="0.0.0.0", discover=True):
+        self.ctx = ctx
+        self.player, self.cmds = ctx["player"], ctx["cmds"]
+        dev = ctx["dev"]
+        self.name = str(dev.get("name") or "Undertow")[:60]
+        self.uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "undertow-connect:" + hashlib.sha256(str(dev.get("token") or dev.get("name") or "").encode()).hexdigest()[:24]))
+        self.discover = discover
+        self.lock = threading.RLock()
+        self.uri, self.meta, self.info = "", "", {}
+        self.next_uri, self.next_meta, self.next_info = "", "", {}
+        self.cur = ""  # the address last handed to the player
+        self.want, self.want_at, self.seek_to = "STOPPED", 0.0, 0.0
+        self.muted, self.premute = False, 50
+        self.vol_set, self.vol_at = None, 0.0
+        self.seen = self.player.finished
+        self.subs = {}  # sid -> {"svc", "url", "seq", "expires", "fails"}
+        self.last = {}
+        self.stopped = threading.Event()
+        self.ssdp = Ssdp(self) if discover else None
+        dlna = self
+
+        class H(BaseHTTPRequestHandler):
+            server_version = "UndertowConnect"
+            sys_version = ""
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                dlna.http(self, "GET")
+
+            def do_POST(self):
+                dlna.http(self, "POST")
+
+            def do_SUBSCRIBE(self):
+                dlna.http(self, "SUBSCRIBE")
+
+            def do_UNSUBSCRIBE(self):
+                dlna.http(self, "UNSUBSCRIBE")
+
+        self.httpd = ThreadingHTTPServer((host, port), H)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+
+    def start(self):
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.monitor, daemon=True).start()
+        if self.ssdp:
+            try:
+                self.ssdp.start()
+            except OSError as e:
+                self.ssdp = None
+                log(f"DLNA: discovery is off (could not use UDP port {SSDP_PORT}: {e}). Controllers can still use http://{lan_ip()}:{self.port}/dlna/desc.xml if they take an address.")
+
+    def stop(self):
+        self.stopped.set()
+        if self.ssdp:
+            self.ssdp.stop()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    # ---- what a controller sees
+    def snap(self):
+        v = self.player.dlna_view()
+        now = time.monotonic()
+        with self.lock:
+            mine = bool(self.cur) and v["dlna"] and v["url"] == self.cur
+            if not self.uri:
+                state = "NO_MEDIA_PRESENT"
+            elif mine and v["playing"]:
+                state = "PLAYING"
+            elif mine and self.want == "PAUSED_PLAYBACK":
+                state = "PAUSED_PLAYBACK"
+            elif self.want == "PLAYING" and now - self.want_at < 3.0:
+                state = "PLAYING"  # asked a moment ago and the player is still starting
+            else:
+                state = "STOPPED"
+            pos = v["pos"] if mine else (self.seek_to if self.uri else 0.0)
+            dur = (v["dur"] if mine and v["dur"] else self.info.get("dur", 0))
+            if now - self.vol_at < 1.5 and self.vol_set is not None:
+                vol = self.vol_set
+            else:
+                vol = int(v["volume"])
+            return {"state": state, "status": "ERROR_OCCURRED" if (mine and v["error"] and state == "STOPPED") else "OK", "pos": pos, "dur": dur,
+                    "uri": self.uri, "meta": self.meta, "next": self.next_uri, "vol": 0 if self.muted else vol, "muted": self.muted, "mine": mine}
+
+    def track_meta(self, s):
+        """DIDL-Lite for CurrentTrackMetaData: what the controller sent, or a small one made from what we know."""
+        if self.meta:
+            return self.meta
+        if not self.uri:
+            return ""
+        i = self.info
+        return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+                f'<item id="0" parentID="-1" restricted="1"><dc:title>{xesc(i.get("title", ""))}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class></item></DIDL-Lite>')
+
+    def actions_for(self, s):
+        return {"PLAYING": "Pause,Stop,Seek", "PAUSED_PLAYBACK": "Play,Stop,Seek", "STOPPED": "Play,Seek", "NO_MEDIA_PRESENT": ""}.get(s["state"], "")
+
+    def inst(self, args):
+        i = str(args.get("InstanceID", "0")).strip()
+        if i != "0":
+            raise Upnp(718, "Invalid InstanceID")
+
+    # ---- starting things
+    def begin(self, uri, info, pos):
+        """Hand an address to the player. (The player re-checks it: http(s) only.)"""
+        self.uri, self.info = uri, info
+        self.cur = uri
+        self.want, self.want_at, self.seek_to = "PLAYING", time.monotonic(), 0.0
+        self.cmds.put({"action": "play_url", "url": uri, "info": info, "pos": pos})
+
+    # ---- AVTransport
+    def act_AVTransport_SetAVTransportURI(self, a):
+        self.inst(a)
+        uri, meta = str(a.get("CurrentURI", "")).strip(), str(a.get("CurrentURIMetaData", ""))
+        if uri and not media_url_ok(uri):
+            raise Upnp(716, "Resource not found")
+        with self.lock:
+            if self.want != "STOPPED" or self.cur:
+                self.cmds.put({"action": "dlna_stop"})
+            self.uri, self.meta, self.info = uri, (meta if len(meta) < 40000 else ""), (parse_didl(meta) if uri else {})
+            self.cur, self.want, self.seek_to = "", "STOPPED", 0.0
+        return {}
+
+    def act_AVTransport_SetNextAVTransportURI(self, a):
+        self.inst(a)
+        uri, meta = str(a.get("NextURI", "")).strip(), str(a.get("NextURIMetaData", ""))
+        if uri and not media_url_ok(uri):
+            raise Upnp(716, "Resource not found")
+        with self.lock:
+            self.next_uri, self.next_meta, self.next_info = uri, (meta if len(meta) < 40000 else ""), (parse_didl(meta) if uri else {})
+        return {}
+
+    def act_AVTransport_Play(self, a):
+        self.inst(a)
+        with self.lock:
+            if not self.uri:
+                raise Upnp(701, "Transition not available")
+            v = self.player.dlna_view()
+            if self.want == "PAUSED_PLAYBACK" and self.cur == self.uri and v["dlna"] and v["url"] == self.uri:
+                self.cmds.put({"action": "resume"})
+                self.want, self.want_at = "PLAYING", time.monotonic()
+            elif self.want == "PLAYING":
+                pass  # already playing (or starting)
+            else:
+                self.begin(self.uri, self.info, self.seek_to)
+        return {}
+
+    def act_AVTransport_Pause(self, a):
+        self.inst(a)
+        with self.lock:
+            if self.want != "PLAYING":
+                raise Upnp(701, "Transition not available")
+            self.cmds.put({"action": "pause"})
+            self.want = "PAUSED_PLAYBACK"
+        return {}
+
+    def act_AVTransport_Stop(self, a):
+        self.inst(a)
+        with self.lock:
+            self.cmds.put({"action": "stop"})
+            self.want, self.seek_to, self.cur = "STOPPED", 0.0, ""
+        return {}
+
+    def act_AVTransport_Seek(self, a):
+        self.inst(a)
+        unit, target = str(a.get("Unit", "")), str(a.get("Target", ""))
+        if unit in ("REL_TIME", "ABS_TIME"):
+            pos = parse_time(target)
+            if pos is None:
+                raise Upnp(711, "Illegal seek target")
+        elif unit == "TRACK_NR":
+            if target.strip() not in ("0", "1"):
+                raise Upnp(711, "Illegal seek target")
+            pos = 0.0
+        else:
+            raise Upnp(710, "Seek mode not supported")
+        with self.lock:
+            if not self.uri:
+                raise Upnp(701, "Transition not available")
+            v = self.player.dlna_view()
+            if self.want in ("PLAYING", "PAUSED_PLAYBACK") and v["dlna"] and v["url"] == self.cur:
+                self.cmds.put({"action": "seek", "pos": pos})
+                self.want_at = time.monotonic()
+            else:
+                self.seek_to = pos
+        return {}
+
+    def act_AVTransport_Next(self, a):
+        self.inst(a)
+        with self.lock:
+            if not self.next_uri:
+                raise Upnp(701, "Transition not available")
+            self.advance()
+        return {}
+
+    def act_AVTransport_Previous(self, a):
+        self.inst(a)
+        raise Upnp(701, "Transition not available")
+
+    def act_AVTransport_SetPlayMode(self, a):
+        self.inst(a)
+        if str(a.get("NewPlayMode", "")) != "NORMAL":
+            raise Upnp(712, "Play mode not supported")
+        return {}
+
+    def advance(self):
+        self.meta, self.info = self.next_meta, self.next_info
+        uri = self.next_uri
+        self.next_uri, self.next_meta, self.next_info = "", "", {}
+        self.begin(uri, self.info, 0.0)
+
+    def act_AVTransport_GetTransportInfo(self, a):
+        self.inst(a)
+        s = self.snap()
+        return {"CurrentTransportState": s["state"], "CurrentTransportStatus": s["status"], "CurrentSpeed": "1"}
+
+    def act_AVTransport_GetPositionInfo(self, a):
+        self.inst(a)
+        s = self.snap()
+        has = bool(s["uri"])
+        d = fmt_time(s["dur"])
+        t = fmt_time(s["pos"])
+        return {"Track": 1 if has else 0, "TrackDuration": d, "TrackMetaData": self.track_meta(s), "TrackURI": s["uri"], "RelTime": t, "AbsTime": t, "RelCount": 2147483647, "AbsCount": 2147483647}
+
+    def act_AVTransport_GetMediaInfo(self, a):
+        self.inst(a)
+        s = self.snap()
+        return {"NrTracks": 1 if s["uri"] else 0, "MediaDuration": fmt_time(s["dur"]), "CurrentURI": s["uri"], "CurrentURIMetaData": self.meta, "NextURI": self.next_uri,
+                "NextURIMetaData": self.next_meta, "PlayMedium": "NETWORK", "RecordMedium": "NOT_IMPLEMENTED", "WriteStatus": "NOT_IMPLEMENTED"}
+
+    def act_AVTransport_GetDeviceCapabilities(self, a):
+        self.inst(a)
+        return {"PlayMedia": "NETWORK", "RecMedia": "NOT_IMPLEMENTED", "RecQualityModes": "NOT_IMPLEMENTED"}
+
+    def act_AVTransport_GetTransportSettings(self, a):
+        self.inst(a)
+        return {"PlayMode": "NORMAL", "RecQualityMode": "NOT_IMPLEMENTED"}
+
+    def act_AVTransport_GetCurrentTransportActions(self, a):
+        self.inst(a)
+        return {"Actions": self.actions_for(self.snap())}
+
+    # ---- RenderingControl
+    def chan(self, a):
+        self.inst(a)
+        if str(a.get("Channel", "Master")) != "Master":
+            raise Upnp(402, "Invalid args")
+
+    def act_RenderingControl_ListPresets(self, a):
+        self.inst(a)
+        return {"CurrentPresetNameList": "FactoryDefaults"}
+
+    def act_RenderingControl_SelectPreset(self, a):
+        self.inst(a)
+        if str(a.get("PresetName", "")) != "FactoryDefaults":
+            raise Upnp(701, "Invalid name")
+        return {}
+
+    def act_RenderingControl_GetVolume(self, a):
+        self.chan(a)
+        return {"CurrentVolume": self.snap()["vol"]}
+
+    def act_RenderingControl_SetVolume(self, a):
+        self.chan(a)
+        try:
+            v = int(str(a.get("DesiredVolume", "")).strip())
+        except ValueError:
+            raise Upnp(402, "Invalid args")
+        if not 0 <= v <= 100:
+            raise Upnp(601, "Argument value out of range")
+        with self.lock:
+            self.vol_set, self.vol_at = v, time.monotonic()
+            self.muted = False
+            self.cmds.put({"action": "volume", "vol": v})
+        return {}
+
+    def act_RenderingControl_GetMute(self, a):
+        self.chan(a)
+        return {"CurrentMute": 1 if self.muted else 0}
+
+    def act_RenderingControl_SetMute(self, a):
+        self.chan(a)
+        want = str(a.get("DesiredMute", "")).strip().lower() in ("1", "true", "yes")
+        with self.lock:
+            if want and not self.muted:
+                self.premute = int(self.player.volume) or 50
+                self.muted = True
+                self.cmds.put({"action": "volume", "vol": 0})
+            elif not want and self.muted:
+                self.muted = False
+                self.cmds.put({"action": "volume", "vol": self.premute})
+                self.vol_set, self.vol_at = self.premute, time.monotonic()
+        return {}
+
+    # ---- ConnectionManager
+    def act_ConnectionManager_GetProtocolInfo(self, a):
+        return {"Source": "", "Sink": SINK_INFO}
+
+    def act_ConnectionManager_GetCurrentConnectionIDs(self, a):
+        return {"ConnectionIDs": "0"}
+
+    def act_ConnectionManager_GetCurrentConnectionInfo(self, a):
+        if str(a.get("ConnectionID", "0")).strip() != "0":
+            raise Upnp(706, "Invalid connection reference")
+        return {"RcsID": 0, "AVTransportID": 0, "ProtocolInfo": "", "PeerConnectionManager": "", "PeerConnectionID": -1, "Direction": "Input", "Status": "OK"}
+
+    # ---- HTTP
+    def reply(self, h, code, body=b"", ctype='text/xml; charset="utf-8"', extra=None):
+        if isinstance(body, str):
+            body = body.encode()
+        h.send_response(code)
+        h.send_header("Content-Type", ctype)
+        h.send_header("Content-Length", str(len(body)))
+        h.send_header("Server", UPNP_SERVER)
+        h.send_header("EXT", "")
+        h.send_header("Connection", "close")
+        h.close_connection = True
+        for k, v in (extra or {}).items():
+            h.send_header(k, v)
+        h.end_headers()
+        if h.command != "HEAD":
+            h.wfile.write(body)
+
+    def description(self, host):
+        svcs = "".join(f"<service><serviceType>{t}</serviceType><serviceId>{i}</serviceId><SCPDURL>/dlna/{n}/scpd.xml</SCPDURL><controlURL>/dlna/{n}/control</controlURL>"
+                       f"<eventSubURL>/dlna/{n}/event</eventSubURL></service>" for n, (t, i) in SERVICES.items())
+        return ('<?xml version="1.0" encoding="utf-8"?><root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:dlna="urn:schemas-dlna-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion>'
+                f'<device><dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC><deviceType>{DEVICE_TYPE}</deviceType><friendlyName>{xesc(self.name)}</friendlyName><manufacturer>Undertow</manufacturer>'
+                f'<manufacturerURL>https://github.com/NotOutsideItRains/undertow</manufacturerURL><modelDescription>Undertow Connect receiver</modelDescription><modelName>Undertow Connect</modelName>'
+                f'<modelNumber>{xesc(VERSION)}</modelNumber><UDN>uuid:{self.uuid}</UDN><serviceList>{svcs}</serviceList></device></root>')
+
+    def http(self, h, method):
+        try:
+            self._http(h, method)
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass
+        except Exception as e:
+            log("DLNA: a request failed:", e)
+            try:
+                self.reply(h, 500, soap_fault(501, "Action failed"))
+            except Exception:
+                pass
+
+    def read_body(self, h):
+        if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
+            out = b""
+            while True:
+                size = int((h.rfile.readline(64).split(b";")[0].strip() or b"0"), 16)
+                if size == 0:
+                    h.rfile.readline(64)
+                    return out
+                out += h.rfile.read(size)
+                h.rfile.readline(4)
+                if len(out) > 65536:
+                    raise ValueError("too big")
+        n = int(h.headers.get("Content-Length") or 0)
+        if n > 65536:
+            raise ValueError("too big")
+        return h.rfile.read(n)
+
+    def _http(self, h, method):
+        # Only your own network, and never a browser (a web page cannot send these without a header that makes the browser ask first, and we do not answer).
+        if not private_ip(h.client_address[0]) or h.headers.get("Origin"):
+            return self.reply(h, 403, "", "text/plain")
+        path = urllib.parse.urlsplit(h.path).path
+        parts = path.strip("/").split("/")
+        if method == "GET" and path == "/dlna/desc.xml":
+            return self.reply(h, 200, self.description(h.headers.get("Host", "")))
+        if len(parts) == 3 and parts[0] == "dlna" and parts[1] in SERVICES:
+            svc, what = parts[1], parts[2]
+            if method == "GET" and what == "scpd.xml":
+                return self.reply(h, 200, scpd_xml(svc))
+            if method == "POST" and what == "control":
+                return self.control(h, svc)
+            if method == "SUBSCRIBE" and what == "event":
+                return self.subscribe(h, svc)
+            if method == "UNSUBSCRIBE" and what == "event":
+                sid = h.headers.get("SID", "")
+                with self.lock:
+                    ok = self.subs.pop(sid, None) is not None
+                return self.reply(h, 200 if ok else 412, "", "text/plain")
+        self.reply(h, 404, "", "text/plain")
+
+    def control(self, h, svc):
+        stype = SERVICES[svc][0]
+        hdr = (h.headers.get("SOAPACTION") or "").strip().strip('"')
+        if not hdr:
+            return self.reply(h, 400, "", "text/plain")  # a browser cannot add this header without asking first
+        try:
+            body = self.read_body(h)
+            action, args = parse_soap(body)
+        except ValueError:
+            return self.reply(h, 400, soap_fault(402, "Invalid args"))
+        if hdr != f"{stype}#{action}":
+            return self.reply(h, 400, soap_fault(401, "Invalid action"))
+        fn = getattr(self, f"act_{svc}_{action}", None)
+        if not fn or action not in SPEC[svc][0]:
+            return self.reply(h, 500, soap_fault(401, "Invalid action"))
+        try:
+            outs = fn(args)
+        except Upnp as e:
+            return self.reply(h, 500, soap_fault(e.code, e.text))
+        self.reply(h, 200, soap_reply(action, stype, outs))
+        if action in ("Play", "Pause", "Stop", "SetAVTransportURI", "Seek", "SetVolume", "SetMute", "Next"):
+            threading.Timer(0.3, self.events).start()
+
+    # ---- events
+    def last_change(self, svc, s):
+        if svc == "AVTransport":
+            vals = [("TransportState", s["state"]), ("TransportStatus", s["status"]), ("CurrentTrackURI", s["uri"]), ("AVTransportURI", s["uri"]), ("NumberOfTracks", 1 if s["uri"] else 0),
+                    ("CurrentTrack", 1 if s["uri"] else 0), ("CurrentTrackDuration", fmt_time(s["dur"])), ("CurrentTransportActions", self.actions_for(s)), ("TransportPlaySpeed", "1")]
+            inner = "".join(f'<{k} val="{xesc(str(v), {chr(34): "&quot;"})}"/>' for k, v in vals)
+            ns = "urn:schemas-upnp-org:metadata-1-0/AVT/"
+        else:
+            inner = f'<Volume channel="Master" val="{s["vol"]}"/><Mute channel="Master" val="{1 if s["muted"] else 0}"/>'
+            ns = "urn:schemas-upnp-org:metadata-1-0/RCS/"
+        return f'<Event xmlns="{ns}"><InstanceID val="0">{inner}</InstanceID></Event>'
+
+    def propset(self, svc, s):
+        if svc == "ConnectionManager":
+            return ('<?xml version="1.0"?><e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><SourceProtocolInfo></SourceProtocolInfo></e:property>'
+                    f'<e:property><SinkProtocolInfo>{xesc(SINK_INFO)}</SinkProtocolInfo></e:property><e:property><CurrentConnectionIDs>0</CurrentConnectionIDs></e:property></e:propertyset>')
+        return ('<?xml version="1.0"?><e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property>'
+                f'<LastChange>{xesc(self.last_change(svc, s))}</LastChange></e:property></e:propertyset>')
+
+    def subscribe(self, h, svc):
+        sid = (h.headers.get("SID") or "").strip()
+        timeout = 1800
+        if sid:  # a renewal
+            with self.lock:
+                sub = self.subs.get(sid)
+                if not sub or sub["svc"] != svc:
+                    return self.reply(h, 412, "", "text/plain")
+                sub["expires"] = time.monotonic() + timeout
+            return self.reply(h, 200, "", "text/plain", {"SID": sid, "TIMEOUT": f"Second-{timeout}"})
+        cb = re.findall(r"<([^<>]+)>", h.headers.get("CALLBACK") or "")
+        if (h.headers.get("NT") or "").strip().lower() != "upnp:event" or not cb:
+            return self.reply(h, 412, "", "text/plain")
+        p = urllib.parse.urlsplit(cb[0])
+        # events go back to the computer that asked, and only to it (no sending things to other addresses on its behalf)
+        if p.scheme != "http" or p.hostname != h.client_address[0] or not private_ip(p.hostname):
+            return self.reply(h, 412, "", "text/plain")
+        self.prune()
+        with self.lock:
+            if len(self.subs) >= 16:
+                return self.reply(h, 503, "", "text/plain")
+            sid = "uuid:" + str(uuid.uuid4())
+            self.subs[sid] = {"svc": svc, "url": cb[0], "host": p.hostname, "port": p.port or 80, "path": (p.path or "/") + ("?" + p.query if p.query else ""), "seq": 0, "expires": time.monotonic() + timeout, "fails": 0}
+        self.reply(h, 200, "", "text/plain", {"SID": sid, "TIMEOUT": f"Second-{timeout}"})
+        threading.Timer(0.2, self.send_event, args=(sid, self.snap())).start()  # the first event: everything as it is now
+
+    def prune(self):
+        now = time.monotonic()
+        with self.lock:
+            for k in [k for k, s in self.subs.items() if s["expires"] < now or s["fails"] >= 3]:
+                del self.subs[k]
+
+    def send_event(self, sid, s):
+        with self.lock:
+            sub = self.subs.get(sid)
+            if not sub:
+                return
+            seq, sub["seq"] = sub["seq"], sub["seq"] + 1
+            body = self.propset(sub["svc"], s).encode()
+            host, port, path = sub["host"], sub["port"], sub["path"]
+        try:
+            c = http.client.HTTPConnection(host, port, timeout=3)
+            c.request("NOTIFY", path, body, {"HOST": f"{host}:{port}", "CONTENT-TYPE": 'text/xml; charset="utf-8"', "NT": "upnp:event", "NTS": "upnp:propchange", "SID": sid, "SEQ": str(seq)})
+            c.getresponse().read()
+            c.close()
+            with self.lock:
+                if sid in self.subs:
+                    self.subs[sid]["fails"] = 0
+        except (OSError, http.client.HTTPException):
+            with self.lock:
+                if sid in self.subs:
+                    self.subs[sid]["fails"] += 1
+
+    def events(self):
+        """Tell the subscribers what changed (state, address, volume)."""
+        s = self.snap()
+        keys = {"AVTransport": (s["state"], s["status"], s["uri"], s["dur"] > 0), "RenderingControl": (s["vol"], s["muted"])}
+        for svc, key in keys.items():
+            if self.last.get(svc) == key:
+                continue
+            self.last[svc] = key
+            with self.lock:
+                sids = [k for k, v in self.subs.items() if v["svc"] == svc]
+            for sid in sids:
+                threading.Thread(target=self.send_event, args=(sid, s), daemon=True).start()
+
+    def monitor(self):
+        while not self.stopped.wait(0.5):
+            try:
+                v = self.player.dlna_view()
+                with self.lock:
+                    if v["finished"] != self.seen:
+                        self.seen = v["finished"]
+                        if self.cur and v["dlna"] and v["url"] == self.cur and self.want == "PLAYING":
+                            if self.next_uri and not v["error"]:
+                                self.advance()  # the next song, straight away
+                            else:
+                                self.want, self.seek_to = "STOPPED", 0.0
+                    elif self.cur and not (v["dlna"] and v["url"] == self.cur) and self.want != "STOPPED" and time.monotonic() - self.want_at > 3.0:
+                        self.want = "STOPPED"  # something else (the Undertow server, the control page) took the player
+                self.events()
+                self.prune()
+            except Exception as e:
+                log("DLNA: monitor error:", e)
+
+
+class DlnaControl:
+    """Turns the DLNA receiver on and off while the program runs (the switch on the control page, or --dlna)."""
+
+    def __init__(self, player, cmds, dev, port=DLNA_PORT, discover=True):
+        self.ctx = {"player": player, "cmds": cmds, "dev": dev}
+        self.port, self.d, self.error, self.discover = port, None, "", discover
+        self.lock = threading.Lock()
+
+    def set(self, on):
+        with self.lock:
+            if on and not self.d:
+                d = Dlna(self.ctx, self.port, discover=self.discover)  # raises OSError if the port is taken
+                try:
+                    d.start()
+                except Exception:
+                    d.httpd.server_close()
+                    raise
+                self.d, self.error = d, ""
+                log(f"DLNA is on: this receiver shows up as \"{d.name}\" in UPnP/DLNA players (port {d.port})")
+            elif not on and self.d:
+                d, self.d = self.d, None
+                self.ctx["cmds"].put({"action": "dlna_stop"})
+                d.stop()
+                log("DLNA is off")
+
+    def status(self):
+        d = self.d
+        return {"on": bool(d), "port": d.port if d else self.port, "name": d.name if d else self.ctx["dev"].get("name", ""), "discovery": bool(d and d.ssdp), "error": self.error,
+                "address": f"http://{lan_ip()}:{d.port}/dlna/desc.xml" if d else ""}
+
+    def stop(self):
+        try:
+            self.set(False)
+        except Exception:
+            pass
+
+
+
 TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "lyrics": False}
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -1104,11 +2071,13 @@ class Web:
         pl, cmds, dev = self.ctx["player"], self.ctx["cmds"], self.ctx["dev"]
         if method == "GET" and path == "/api/state":
             return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
-                         "tv": self.settings["tv"], "sync": {"delay_ms": pl.delay_ms, "clock": pl.clock.info() if pl.clock else None}, "player_ok": bool(read_commands().get("play") or default_play())}
+                         "dlna": self.ctx["dlna"].status() if self.ctx.get("dlna") else None, "tv": self.settings["tv"], "sync": {"delay_ms": pl.delay_ms, "clock": pl.clock.info() if pl.clock else None}, "player_ok": bool(read_commands().get("play") or default_play())}
         if method == "GET" and path == "/api/bluetooth":
             return 200, {**bt_list(), "job": self.bt.snapshot()}
         if method == "GET" and path == "/api/audio":
             return 200, audio_outputs()
+        if method == "GET" and path == "/api/dlna":
+            return 200, self.ctx["dlna"].status() if self.ctx.get("dlna") else {"on": False}
         if method == "GET" and path == "/api/links":
             return 200, {"tv_path": "/tv?key=" + self.settings["display"]}
         if method != "POST":
@@ -1135,6 +2104,18 @@ class Web:
                 pl.delay_ms = self.settings["delay_ms"] = max(-1000, min(2000, d))
             save_web(self.settings)
             return 200, {"tv": self.settings["tv"], "delay_ms": pl.delay_ms}
+        if path == "/api/dlna":
+            ctl = self.ctx.get("dlna")
+            if not ctl:
+                return 400, {"error": "DLNA is not available."}
+            on = bool(body.get("on"))
+            try:
+                ctl.set(on)
+            except OSError as e:
+                return 400, {"error": f"Could not start DLNA: {e}"}
+            self.settings["dlna"] = on
+            save_web(self.settings)
+            return 200, ctl.status()
         if path == "/api/audio/select":
             ok, msg = audio_select(str(body.get("name", "")))
             if ok:
@@ -1180,7 +2161,14 @@ def lan_ip():
 
 
 # ---------------------------------------------------------------------------------------------------------------- the receiver
-def run(dev, web_opts=None):
+SERVER_ACTIONS = ("play", "pause", "resume", "seek", "volume", "stop", "skip")  # all the Undertow server may ask for; the others (play_url, dlna_stop) are this program's own
+
+
+def server_command_ok(c):
+    return isinstance(c, dict) and c.get("action") in SERVER_ACTIONS
+
+
+def run(dev, web_opts=None, dlna_opts=None):
     srv = Server(dev["server"], dev["token"])
     clock = Clock()
     player = Player(dev["server"], clock=clock)
@@ -1196,7 +2184,8 @@ def run(dev, web_opts=None):
                 backoff = 1
                 seq = r["seq"]
                 for c in r.get("commands", []):
-                    cmds.put(c)
+                    if server_command_ok(c):
+                        cmds.put(c)
             except Revoked:
                 revoked.set()
                 return
@@ -1208,9 +2197,10 @@ def run(dev, web_opts=None):
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=clock_loop, args=(srv, clock, stop), daemon=True).start()
     web = None
+    dlna = DlnaControl(player, cmds, dev, (dlna_opts or {}).get("port") or DLNA_PORT)
     if web_opts is not None:
         try:
-            web = Web({"player": player, "cmds": cmds, "dev": dev}, web_opts["host"], web_opts["port"])
+            web = Web({"player": player, "cmds": cmds, "dev": dev, "dlna": dlna}, web_opts["host"], web_opts["port"])
             web.start()
             player.delay_ms = int(web.settings.get("delay_ms", 0))
             threading.Thread(target=fetch_ui, args=(dev["server"], True), daemon=True).start()
@@ -1219,6 +2209,13 @@ def run(dev, web_opts=None):
             print(f"\n  Control page:  {owner}\n  TV page:       {tv}\n  (The keys in the addresses keep strangers on your network out. Keep them private.)\n", flush=True)
         except OSError as e:
             log(f"could not start the web page on port {web_opts['port']}: {e}. The receiver works without it; pick another port with --web-port.")
+    saved_on = bool((web.settings if web else load_web()).get("dlna"))
+    flag = (dlna_opts or {}).get("on")
+    if flag is True or (flag is None and saved_on):
+        try:
+            dlna.set(True)
+        except OSError as e:
+            log(f"could not start DLNA on port {dlna.port}: {e}. Pick another port with --dlna-port.")
     if ssh_info()["warn"]:
         print(SSH_WARNING, flush=True)
     log(f"ready as \"{dev['name']}\" on {dev['server']} - waiting for Monochrome")
@@ -1241,7 +2238,7 @@ def run(dev, web_opts=None):
             try:
                 while True:
                     c = cmds.get(timeout=0.25)
-                    if c.get("action") == "play" and not session:
+                    if c.get("action") in ("play", "play_url") and not session:
                         player.run_hook("before")
                         session = True
                     player.command(c)
@@ -1266,6 +2263,7 @@ def run(dev, web_opts=None):
         pass
     finally:
         stop.set()
+        dlna.stop()
         player.kill()
         if web:
             web.stop()
@@ -1283,6 +2281,9 @@ def main():
     ap.add_argument("--web-host", default="0.0.0.0", help="address to listen on (default: all, so a phone or TV on your network can open it; 127.0.0.1 for this computer only)")
     ap.add_argument("--no-web", action="store_true", help="do not start the control page and TV page")
     ap.add_argument("--web-address", action="store_true", help="print the addresses of the control page and TV page and exit")
+    ap.add_argument("--dlna", action="store_true", help="also be a DLNA/UPnP speaker, so foobar2000, BubbleUPnP, VLC and similar can play to it (or use the switch on the control page)")
+    ap.add_argument("--no-dlna", action="store_true", help="keep DLNA off for this run even if the control page turned it on")
+    ap.add_argument("--dlna-port", type=int, default=DLNA_PORT, help=f"port of the DLNA description and control address (default {DLNA_PORT})")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args()
     if not os.path.isdir(CONFIG_DIR) and os.path.isdir(OLD_CONFIG_DIR) and not (os.environ.get("UC_CONFIG_DIR") or os.environ.get("MC_CONFIG_DIR")):
@@ -1313,7 +2314,7 @@ def main():
         ap.error("this receiver is not paired yet: run it with --server https://your-monochrome-address")
     if not (read_commands().get("play") or default_play()):
         log("no player found: install mpv (sudo apt install mpv), or set play in", COMMANDS_FILE)
-    run(dev, None if a.no_web else {"host": a.web_host, "port": a.web_port})
+    run(dev, None if a.no_web else {"host": a.web_host, "port": a.web_port}, {"on": True if a.dlna else (False if a.no_dlna else None), "port": a.dlna_port})
 
 
 if __name__ == "__main__":

@@ -78,6 +78,13 @@ python3 undertow-connect.py</pre>
       <div class="vol"><md-slider id="delay" min="-500" max="1000" step="10" value="0" labeled aria-label="Output delay in milliseconds"></md-slider><span id="delayText" class="time">0 ms</span></div>
       <p id="clockText" class="sub small"></p>
     </md-card>
+    <md-card type="elevated">
+      <h2>DLNA / UPnP speaker</h2>
+      <p class="sub">Show this receiver in other players on your network, so foobar2000 (with its UPnP output component), BubbleUPnP, VLC and similar can play to it as well. Off by default.</p>
+      <md-list><md-list-item><div slot="headline">Accept songs from DLNA players</div><div slot="supporting-text" id="dlnaText">Off</div><md-switch id="dlna" slot="end" aria-label="Accept songs from DLNA players"></md-switch></md-list-item></md-list>
+      <p id="dlnaWarn" class="warn-text" hidden></p>
+      <p class="sub small"><strong>Keep in mind:</strong> DLNA has no passwords, so while it is on, any computer on your network can play something here. It only listens to your own network and only plays web addresses, but leave it off if you do not trust the network. Use your Undertow account (the speaker button in Monochrome) for the best quality and for playing together with other receivers.</p>
+    </md-card>
   </section>
 
   <section id="p2" class="panel" hidden>
