@@ -456,9 +456,36 @@ def bt_list():
     return {"available": True, "powered": "Powered: yes" in out, "devices": devs}
 
 
+COMBINE = "undertow_combined"  # the name of the sink that plays on several speakers at once
+
+
+def sink_kind(name):
+    n = (name or "").lower()
+    if n == COMBINE:
+        return "combined"
+    if n.startswith("bluez") or ".bluez" in n:
+        return "bluetooth"
+    if ".usb-" in n or n.startswith("alsa_output.usb"):
+        return "usb"
+    if "hdmi" in n:
+        return "hdmi"
+    return "analog" if n.startswith("alsa_output") else "other"
+
+
+def combine_module():
+    """(module id, the speakers in it) if our combined output is loaded."""
+    ok, out = sh(["pactl", "list", "short", "modules"], 8)
+    for line in out.splitlines():
+        f = line.split("\t")
+        if len(f) >= 3 and f[1] == "module-combine-sink" and f"sink_name={COMBINE}" in f[2]:
+            m = re.search(r"slaves=([^\s]+)", f[2])
+            return f[0], [x for x in (m.group(1).split(",") if m else []) if SINK_RE.match(x)]
+    return None, []
+
+
 def audio_outputs():
     if not shutil.which("pactl"):
-        return {"available": False, "sinks": [], "default": ""}
+        return {"available": False, "sinks": [], "default": "", "active": []}
     ok, out = sh(["pactl", "-f", "json", "list", "sinks"], 8)
     sinks = []
     if ok:
@@ -474,22 +501,81 @@ def audio_outputs():
             if len(f) >= 2:
                 sinks.append({"name": f[1], "label": f[1], "state": f[-1] if len(f) > 4 else ""})
     _, default = sh(["pactl", "get-default-sink"], 5)
-    return {"available": True, "sinks": [s for s in sinks if SINK_RE.match(s["name"])], "default": default.strip()}
+    default = default.strip()
+    sinks = [dict(s, kind=sink_kind(s["name"])) for s in sinks if SINK_RE.match(s["name"])]
+    members = combine_module()[1]
+    active = members if default == COMBINE else ([default] if default else [])
+    return {"available": True, "sinks": [s for s in sinks if s["kind"] != "combined"], "default": default, "active": active}
+
+
+def move_inputs(name):
+    """What is playing right now follows to the new output."""
+    _, inputs = sh(["pactl", "list", "short", "sink-inputs"], 8)
+    for line in inputs.splitlines():
+        i = line.split("\t")[0]
+        if i.isdigit():
+            sh(["pactl", "move-sink-input", i, name], 8)
+
+
+def unload_combine():
+    mid = combine_module()[0]
+    if mid and mid.isdigit():
+        sh(["pactl", "unload-module", mid], 8)
 
 
 def audio_select(name):
+    """One speaker."""
     if not SINK_RE.match(name or ""):
         return False, "That is not a sound output name."
     if not any(s["name"] == name for s in audio_outputs()["sinks"]):
         return False, "No sound output has that name."
     ok, out = sh(["pactl", "set-default-sink", name], 8)
-    if ok:  # a song that is playing right now moves with it
-        _, inputs = sh(["pactl", "list", "short", "sink-inputs"], 8)
-        for line in inputs.splitlines():
-            i = line.split("\t")[0]
-            if i.isdigit():
-                sh(["pactl", "move-sink-input", i, name], 8)
+    if ok:
+        move_inputs(name)
+        unload_combine()  # the group, if there was one, is not needed any more
     return ok, out.strip()
+
+
+def audio_combine(names):
+    """Several speakers at once: a PulseAudio/PipeWire combined output. The speakers are not sample-locked: USB ones stay close, Bluetooth ones drift."""
+    if not isinstance(names, list) or not (2 <= len(names) <= 6) or len(set(names)) != len(names):
+        return False, "Choose between 2 and 6 different speakers."
+    have = {s["name"] for s in audio_outputs()["sinks"]}
+    for n in names:
+        if not isinstance(n, str) or not SINK_RE.match(n) or n not in have:
+            return False, "One of those sound outputs is not available."
+    unload_combine()
+    ok, out = sh(["pactl", "load-module", "module-combine-sink", f"sink_name={COMBINE}", "sink_properties=device.description=Undertow_speakers", "slaves=" + ",".join(names)], 15)
+    if not ok:
+        return False, "Could not combine them: " + (ANSI.sub("", out).strip().splitlines()[-1:] or [""])[0]
+    ok, out = sh(["pactl", "set-default-sink", COMBINE], 8)
+    if ok:
+        move_inputs(COMBINE)
+    return ok, out.strip()
+
+
+def audio_apply(names):
+    return audio_select(names[0]) if len(names) == 1 else audio_combine(names)
+
+
+def restore_audio(saved, stop=None):
+    """After a restart: put the sound back on the speakers you last chose (a Bluetooth speaker may take a minute to reconnect, so it keeps trying for a while)."""
+    names = [n for n in (saved or []) if isinstance(n, str) and SINK_RE.match(n)]
+    if not names or not shutil.which("pactl"):
+        return
+    for _ in range(24):
+        a = audio_outputs()
+        have = {s["name"] for s in a["sinks"]}
+        if a["active"] == names:
+            return
+        if all(n in have for n in names):
+            ok, msg = audio_apply(names)
+            log("sound goes to", ", ".join(names) if ok else f"(could not restore the speakers: {msg})")
+            return
+        if stop and stop.wait(5):
+            return
+        elif not stop:
+            time.sleep(5)
 
 
 class BtJob:
@@ -727,6 +813,8 @@ class Web:
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(body)))
         h.send_header("Cache-Control", "no-store")
+        h.send_header("Connection", "close")  # one request per connection: a refused request's unread body can never be mistaken for the next one
+        h.close_connection = True
         h.send_header("X-Content-Type-Options", "nosniff")
         h.send_header("Referrer-Policy", "no-referrer")
         h.send_header("Content-Security-Policy", CSP)
@@ -828,6 +916,10 @@ class Web:
         return self.reply(h, 200, data, TYPES.get(os.path.splitext(name)[1], "application/octet-stream"))
 
     # ---- what the pages read
+    def remember_audio(self, names):
+        self.settings["audio"] = list(names)
+        save_web(self.settings)
+
     def display(self):
         pl = self.ctx["player"]
         a = pl.about()
@@ -864,6 +956,13 @@ class Web:
             return 200, {"tv": self.settings["tv"]}
         if path == "/api/audio/select":
             ok, msg = audio_select(str(body.get("name", "")))
+            if ok:
+                self.remember_audio([str(body.get("name", ""))])
+            return (200 if ok else 400), {"ok": ok, "message": msg}
+        if path == "/api/audio/combine":
+            ok, msg = audio_combine(body.get("names"))
+            if ok:
+                self.remember_audio(body["names"])
             return (200 if ok else 400), {"ok": ok, "message": msg}
         if path.startswith("/api/bluetooth/"):
             verb = path.rsplit("/", 1)[1]
@@ -931,6 +1030,7 @@ def run(dev, web_opts=None):
             web = Web({"player": player, "cmds": cmds, "dev": dev}, web_opts["host"], web_opts["port"])
             web.start()
             threading.Thread(target=fetch_ui, args=(dev["server"], True), daemon=True).start()
+            threading.Thread(target=restore_audio, args=(web.settings.get("audio"), stop), daemon=True).start()
             owner, tv = web_address(web.settings, web.port, web_opts.get("show"))
             print(f"\n  Control page:  {owner}\n  TV page:       {tv}\n  (The keys in the addresses keep strangers on your network out. Keep them private.)\n", flush=True)
         except OSError as e:

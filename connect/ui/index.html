@@ -17,7 +17,7 @@
 </header>
 
 <main>
-  <md-card id="ssh" type="filled" hidden>
+  <div id="ssh" hidden>
     <div class="warn">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
       <div>
@@ -28,7 +28,7 @@ python3 undertow-connect.py</pre>
         <p>Leave with <kbd>Ctrl</kbd>+<kbd>b</kbd> then <kbd>d</kbd>, come back with <code>tmux attach -t music</code>. To start it at every boot, use <code>python3 undertow-connect.py --print-systemd</code>.</p>
       </div>
     </div>
-  </md-card>
+  </div>
 
   <md-tabs id="tabs" active-tab-index="0" aria-label="Sections">
     <md-tab>Now playing</md-tab>
@@ -65,10 +65,12 @@ python3 undertow-connect.py</pre>
       <p id="btNone" class="sub" hidden></p>
     </md-card>
     <md-card type="elevated">
-      <h2>Where the sound goes</h2>
-      <p class="sub">Once a speaker is connected it appears here. Choose which output this receiver plays on.</p>
+      <h2>Speakers on this receiver</h2>
+      <p class="sub">USB speakers and DACs show up here as soon as they are plugged in, Bluetooth ones once connected. Turn on one to play there, or several to play on all of them.</p>
       <md-list id="sinks"></md-list>
       <p id="sinkNone" class="sub" hidden></p>
+      <p id="syncWarn" class="warn-text" hidden>Bluetooth speakers each add their own delay (roughly 100 to 300 ms), so together in the same room they will sound out of step. Use USB for speakers that are close together.</p>
+      <p class="sub small"><strong>Tip:</strong> in the same room, use USB (or USB plus the headphone jack): the delay is tiny, so several speakers stay together. Bluetooth is best when the speakers are in different rooms, or when you switch between them one at a time.</p>
     </md-card>
   </section>
 

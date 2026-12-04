@@ -209,9 +209,12 @@ esac
 """,
             "pactl": """#!/bin/sh
 case "$*" in
-  "-f json list sinks") echo '[{"name":"hdmi","description":"HDMI","state":"SUSPENDED"},{"name":"bluez_sink.1","description":"JBL","state":"RUNNING"}]';;
-  "get-default-sink") echo hdmi;;
-  "list short sink-inputs") printf '7\t1\t2\tmpv\n';;
+  "-f json list sinks") echo '[{"name":"hdmi","description":"HDMI","state":"SUSPENDED"},{"name":"alsa_output.usb-Dac-00.analog-stereo","description":"USB DAC","state":"IDLE"},{"name":"alsa_output.usb-Amp-01.analog-stereo","description":"USB Amp","state":"IDLE"},{"name":"bluez_sink.1","description":"JBL","state":"RUNNING"}]';;
+  "get-default-sink") [ -f "$UC_FAKE_LOG.mod" ] && echo undertow_combined || echo hdmi;;
+  "list short sink-inputs") printf '7\\t1\\t2\\tmpv\\n';;
+  "list short modules") [ -f "$UC_FAKE_LOG.mod" ] && cat "$UC_FAKE_LOG.mod";;
+  load-module*) echo "pactl $*" >> "$UC_FAKE_LOG"; printf '42\\tmodule-combine-sink\\t%s\\n' "$*" > "$UC_FAKE_LOG.mod"; echo 42;;
+  unload-module*) echo "pactl $*" >> "$UC_FAKE_LOG"; rm -f "$UC_FAKE_LOG.mod";;
   *) echo "pactl $*" >> "$UC_FAKE_LOG";;
 esac
 """,
@@ -344,8 +347,9 @@ esac
 
     def test_sound_output_must_be_one_that_exists(self):
         s, j, _ = self.req("GET", "/api/audio")
-        self.assertEqual([x["name"] for x in j["sinks"]], ["hdmi", "bluez_sink.1"])
-        self.assertEqual(j["default"], "hdmi")
+        self.assertEqual([x["name"] for x in j["sinks"]], ["hdmi", "alsa_output.usb-Dac-00.analog-stereo", "alsa_output.usb-Amp-01.analog-stereo", "bluez_sink.1"])
+        self.assertEqual([x["kind"] for x in j["sinks"]], ["hdmi", "usb", "usb", "bluetooth"])
+        self.assertEqual((j["default"], j["active"]), ("hdmi", ["hdmi"]))
         self.assertEqual(self.post("/api/audio/select", {"name": "nope"})[0], 400)
         self.assertEqual(self.post("/api/audio/select", {"name": "x; id"})[0], 400)
         open(self.log, "w").close()
@@ -353,6 +357,36 @@ esac
         lines = open(self.log).read().split("\n")
         self.assertIn("pactl set-default-sink bluez_sink.1", lines)
         self.assertIn("pactl move-sink-input 7 bluez_sink.1", lines)  # what is playing moves too
+
+    def test_several_speakers_at_once(self):
+        usb1, usb2 = "alsa_output.usb-Dac-00.analog-stereo", "alsa_output.usb-Amp-01.analog-stereo"
+        for bad in (None, [], [usb1], [usb1, usb1], [usb1, "nope"], [usb1, "a,b"], [usb1, "x slaves=y"], "abc", [usb1, 5], [usb1] * 9):
+            self.assertEqual(self.post("/api/audio/combine", {"names": bad})[0], 400, bad)
+        open(self.log, "w").close()
+        s, j, _ = self.post("/api/audio/combine", {"names": [usb1, usb2, "bluez_sink.1"]})
+        self.assertEqual(s, 200, j)
+        lines = open(self.log).read().split("\n")
+        load = [l for l in lines if l.startswith("pactl load-module")][0]
+        self.assertIn(f"slaves={usb1},{usb2},bluez_sink.1", load)
+        self.assertIn("sink_name=undertow_combined", load)
+        self.assertIn("pactl set-default-sink undertow_combined", lines)
+        self.assertIn("pactl move-sink-input 7 undertow_combined", lines)
+        s, j, _ = self.req("GET", "/api/audio")
+        self.assertEqual(j["active"], [usb1, usb2, "bluez_sink.1"])  # the group is shown as its speakers
+        self.assertNotIn("undertow_combined", [x["name"] for x in j["sinks"]])
+        self.assertEqual(self.agent.load_web()["audio"], [usb1, usb2, "bluez_sink.1"])  # remembered for the next start
+        open(self.log, "w").close()
+        self.assertEqual(self.post("/api/audio/select", {"name": usb1})[0], 200)  # back to one speaker: the group goes away
+        lines = open(self.log).read().split("\n")
+        self.assertIn("pactl unload-module 42", lines)
+        self.assertFalse(os.path.exists(self.log + ".mod"))
+
+    def test_sound_comes_back_after_a_restart(self):
+        usb1 = "alsa_output.usb-Dac-00.analog-stereo"
+        open(self.log, "w").close()
+        self.agent.restore_audio([usb1, "alsa_output.usb-Amp-01.analog-stereo"])
+        self.assertIn("pactl set-default-sink undertow_combined", open(self.log).read())
+        self.post("/api/audio/select", {"name": usb1})
 
     def test_tv_settings_are_checked_and_saved(self):
         s, j, _ = self.post("/api/settings", {"tv": {"name": "Den <b>", "layout": "split", "accent": "#112233", "theme": "evil", "blur": False, "clock": "yes", "idle": "blank"}})

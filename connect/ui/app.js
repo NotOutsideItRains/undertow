@@ -112,21 +112,43 @@ async function loadBt() {
 $("btPower").addEventListener("change", async (e) => { try { await api("bluetooth/power", { on: e.target.selected }); } catch (er) { toast(er.message); loadBt(); } });
 $("scan").addEventListener("click", async () => { try { await api("bluetooth/scan", {}); poll(); } catch (e) { toast(e.message); } });
 
+const KIND = { usb: "USB", bluetooth: "Bluetooth", hdmi: "HDMI", analog: "Headphone jack / analog", other: "Other" };
+let wanted = null, applyTimer, sinkList = [];
 async function loadSinks() {
   try {
     const a = await api("audio");
+    sinkList = a.sinks;
+    if (applyTimer) return; // the person is still choosing: do not redraw under their finger
     $("sinkNone").hidden = a.available && a.sinks.length > 0;
-    $("sinkNone").textContent = a.available ? "No sound outputs found." : "Sound outputs could not be listed (pactl is missing; it comes with PulseAudio or PipeWire).";
+    $("sinkNone").textContent = a.available ? "No sound outputs found. Plug in a USB speaker or connect a Bluetooth one." : "Sound outputs could not be listed (pactl is missing; it comes with PulseAudio or PipeWire).";
+    const on = new Set(wanted || a.active);
     $("sinks").replaceChildren(...a.sinks.map((s) => {
-      const li = document.createElement("md-list-item"); li.type = "button";
+      const li = document.createElement("md-list-item");
       const h = document.createElement("div"); h.slot = "headline"; h.textContent = s.label;
-      const sp = document.createElement("div"); sp.slot = "supporting-text"; sp.textContent = s.name === a.default ? "In use" : s.state === "RUNNING" ? "Playing" : "Available";
-      li.append(h, sp);
-      if (s.name === a.default) { const c = document.createElement("md-icon"); c.slot = "end"; c.append(svg(ICON.check)); li.append(c); }
-      li.addEventListener("click", async () => { try { await api("audio/select", { name: s.name }); toast("Sound goes to " + s.label); loadSinks(); } catch (e) { toast(e.message); } });
+      const sp = document.createElement("div"); sp.slot = "supporting-text"; sp.textContent = (KIND[s.kind] || "Other") + (a.active.includes(s.name) ? " · In use" : s.state === "RUNNING" ? " · Playing" : "");
+      const sw = document.createElement("md-switch"); sw.slot = "end"; sw.selected = on.has(s.name); sw.setAttribute("aria-label", "Play on " + s.label);
+      sw.addEventListener("change", () => { const set = new Set(wanted || a.active); sw.selected ? set.add(s.name) : set.delete(s.name); wanted = [...set]; scheduleApply(); warn(); });
+      li.append(h, sp, sw);
       return li;
     }));
+    wanted = null; warn();
   } catch (e) { toast(e.message); }
+}
+function warn() {
+  const chosen = wanted || [...document.querySelectorAll("#sinks md-switch")].map((s, i) => (s.selected ? sinkList[i] && sinkList[i].name : null)).filter(Boolean);
+  $("syncWarn").hidden = !(chosen.length > 1 && chosen.some((n) => (sinkList.find((s) => s.name === n) || {}).kind === "bluetooth"));
+}
+function scheduleApply() {
+  clearTimeout(applyTimer);
+  applyTimer = setTimeout(async () => {
+    applyTimer = null; const names = wanted || [];
+    try {
+      if (names.length === 0) toast("At least one speaker has to stay on.");
+      else if (names.length === 1) { await api("audio/select", { name: names[0] }); toast("Sound goes to " + (sinkList.find((s) => s.name === names[0]) || {}).label); }
+      else { await api("audio/combine", { names }); toast("Sound goes to " + names.length + " speakers"); }
+    } catch (e) { toast(e.message); }
+    wanted = null; loadSinks();
+  }, 700);
 }
 
 // ---- tv
