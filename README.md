@@ -8,7 +8,19 @@ Plain Node.js (ESM) with no npm dependencies. One process serves everything on `
 
 ## Quick start
 
-You need Node.js 20 or newer, `ffmpeg` and `ffprobe`, and a TIDAL backend (`hifi-api`, see below).
+**With Docker (easiest).** Nothing to install except Docker; the image has Node, ffmpeg, yt-dlp and the TIDAL backend inside.
+
+```bash
+docker run -d --name undertow --restart unless-stopped -p 7000:7000 -v undertow-data:/data ghcr.io/notoutsideitrains/undertow:latest
+```
+
+```bash
+docker exec undertow cat /data/.setup-code
+```
+
+Open http://localhost:7000, enter that setup code and create the first (admin) account. Your users and TIDAL logins live in the `undertow-data` volume. More (compose file, your own address, updating) is under [Docker](#docker) below. If the pull is refused, the package may still be private: build it yourself with `docker build -t undertow .` and use `undertow` as the image name.
+
+**Without Docker.** You need Node.js 20 or newer, `ffmpeg` and `ffprobe`, and a TIDAL backend (`hifi-api`, see below).
 
 ```bash
 # Debian / Ubuntu / Raspberry Pi OS
@@ -32,7 +44,9 @@ cat .setup-code
 
 **The TIDAL backend.** Undertow talks to TIDAL through [binimum/hifi-api](https://github.com/binimum/hifi-api), a separate project that is not part of this repository. Clone it into `hifi-api/` next to `server.mjs`, make a virtual environment in `hifi-api/.venv` with its requirements, and log in to TIDAL from the admin page. Undertow starts and restarts it for you. To use one that is already running somewhere else, set `HIFI_API_URL` (for example `HIFI_API_URL=http://127.0.0.1:8000 node server.mjs`).
 
-**Docker.** The image has everything in it: Node, ffmpeg, yt-dlp for videos and hifi-api, so there is nothing to clone or install. It is built for `amd64` and `arm64` (a Raspberry Pi works) and published to GitHub Packages.
+### Docker
+
+The image has everything in it: Node, ffmpeg, yt-dlp for videos and hifi-api, so there is nothing to clone or install. It is built for `amd64` and `arm64` (a Raspberry Pi works) and published to GitHub Packages.
 
 ```bash
 docker compose up -d                 # uses docker-compose.yml: port 7000, state in the undertow-data volume
