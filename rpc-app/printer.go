@@ -212,8 +212,15 @@ func (p *Printer) start(pr Presence, now time.Time) {
 		l, err := p.fetch(pr)
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if err != nil && p.logf != nil {
-			p.logf("Printer: no lyrics for %q (%v)", pr.Title, err)
+		if p.logf != nil {
+			switch {
+			case err != nil:
+				p.logf("Printer: couldn't get lyrics for %q (%v)", pr.Title, err)
+			case l == nil:
+				p.logf("Printer: the server found no lyrics for %q by %q", pr.Title, pr.Artist)
+			default:
+				p.logf("Printer: lyrics for %q: %s, %d lines", pr.Title, l.Sync, len(l.Lines))
+			}
 		}
 		s.lyrics, s.loaded = l, true
 	}
@@ -393,7 +400,7 @@ func wrap(s string, n int) []string {
 func fetchLyrics(server, key string) func(Presence) (*Lyrics, error) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	return func(pr Presence) (*Lyrics, error) {
-		q := url.Values{"title": {pr.Title}, "artist": {pr.Artist}, "album": {pr.Album}, "duration": {fmt.Sprint(int(pr.DurationMs / 1000))}}
+		q := url.Values{"title": {pr.Title}, "artist": {pr.Artist}, "album": {pr.Album}, "duration": {fmt.Sprint(int(pr.DurationMs / 1000))}, "id": {pr.TidalID}}
 		req, _ := http.NewRequest(http.MethodGet, server+"/api/rpc/lyrics?"+q.Encode(), nil)
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("User-Agent", "undertow-rpc/"+version)

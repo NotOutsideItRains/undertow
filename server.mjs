@@ -1238,7 +1238,16 @@ http
           rpcLyricsAuth(req);
           const g = (k) => (u.searchParams.get(k) || "").slice(0, 200), title = g("title");
           if (!title) throw httpError(400, "title is needed");
-          const list = await lyricsList({ title, artist: g("artist"), album: g("album"), duration: Number(g("duration")) || 0, isrc: "" });
+          let meta = { title, artist: g("artist"), album: g("album"), duration: Number(g("duration")) || 0, isrc: "" };
+          if (/^\d{1,12}$/.test(g("id"))) { // the player knows the TIDAL id: its ISRC, album and exact length find more lyrics, as in the web players
+            try {
+              const t = (await withAccount(apiLink, (a) => accounts.call(a, "/info/", { id: g("id") }))).data;
+              if (t) meta = { title, artist: meta.artist || t.artist?.name || "", album: t.album?.title || meta.album, duration: t.duration || meta.duration, isrc: String(t.isrc || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) };
+            } catch { /* ask with what the player said */ }
+          }
+          let list = await lyricsList(meta);
+          const bare = title.replace(/\s*[\(\[][^)\]]*[\)\]]/g, "").replace(/\s+-\s+.*$/, "").trim(); // "Song (2009 Remaster)" -> "Song"
+          if (!list.length && bare && bare !== title) list = await lyricsList({ ...meta, title: bare });
           if (!list.length) throw httpError(404, "No lyrics found for that song");
           return json(res, publicApi.normalizeLyrics(list[0]), 200, { "Cache-Control": "no-store" });
         } catch (e) { return json(res, { error: { status: e.status || 502, message: e.message } }, e.status || 502); }
