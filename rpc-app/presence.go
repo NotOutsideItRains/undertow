@@ -105,7 +105,14 @@ type Tracker struct {
 	last    time.Time
 	d       *Discord
 	timer   *time.Timer
-	relayed bool // what is on show came from the server relay, not a local browser
+	relayed bool           // what is on show came from the server relay, not a local browser
+	obs     func(Presence) // told about every report that is accepted (the lyrics printer)
+}
+
+func (t *Tracker) observe(p Presence) {
+	if t.obs != nil {
+		t.obs(p)
+	}
 }
 
 const quiet = 50 * time.Second // players report at least every 15 seconds while playing
@@ -117,6 +124,7 @@ func (t *Tracker) Update(p Presence) {
 	defer t.mu.Unlock()
 	t.last = time.Now()
 	t.relayed = false
+	t.observe(p)
 	if t.timer != nil {
 		t.timer.Stop()
 	}
@@ -131,6 +139,7 @@ func (t *Tracker) Update(p Presence) {
 func (t *Tracker) Clear() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.observe(Presence{})
 	if t.timer != nil {
 		t.timer.Stop()
 	}
@@ -145,6 +154,7 @@ func (t *Tracker) Relay(p Presence) {
 	if !t.last.IsZero() && time.Since(t.last) < quiet && !t.relayed {
 		return
 	}
+	t.observe(p)
 	if !p.Playing || p.Title == "" {
 		if t.relayed {
 			if t.timer != nil {

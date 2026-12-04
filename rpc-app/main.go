@@ -26,6 +26,10 @@ func main() {
 	clientID := flag.String("client-id", "", "Discord application ID to show the card under")
 	server := flag.String("server", "", "relay: your Undertow address, like https://undertow.example.com (saved)")
 	relayKey := flag.String("relay-key", "", "relay: the key made on Undertow's Discord tab (saved)")
+	printDev := flag.String("print", "", "lyrics printer: the thermal printer's device, like /dev/usb/lp0 (saved)")
+	printCols := flag.Int("print-cols", 0, "lyrics printer: characters per line (default 42, an 80 mm printer; saved)")
+	noPrint := flag.Bool("no-print", false, "turn the lyrics printer off")
+	printTest := flag.Bool("print-test", false, "print a test strip and exit")
 	noRelay := flag.Bool("no-relay", false, "turn the relay off and forget its key")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(&allow, "allow", "another site allowed to talk to this app, like https://example.com (repeatable)")
@@ -67,6 +71,32 @@ func main() {
 		}
 		cfg.save()
 	}
+	if *noPrint {
+		cfg.Printer = ""
+		cfg.save()
+		logf("Lyrics printer turned off.")
+	}
+	if *printDev != "" || *printCols != 0 {
+		if *printDev != "" {
+			cfg.Printer = *printDev
+		}
+		if *printCols != 0 {
+			cfg.PrintCols = *printCols
+		}
+		cfg.save()
+	}
+	if *printTest {
+		if cfg.Printer == "" {
+			fmt.Println("Say which printer with --print /dev/usb/lp0")
+			os.Exit(2)
+		}
+		if err := NewPrinter(cfg.Printer, cfg.PrintCols, nil, logf).Test(); err != nil {
+			fmt.Println("Can't print:", err)
+			os.Exit(1)
+		}
+		fmt.Println("Sent a test strip to", cfg.Printer)
+		return
+	}
 	if cfg.ClientID == "" {
 		cfg.ClientID = defaultClientID
 	}
@@ -82,6 +112,17 @@ func main() {
 
 	d := NewDiscord(cfg.ClientID, logf)
 	t := NewTracker(d)
+	var pr *Printer
+	if cfg.Printer != "" {
+		if cfg.Server == "" || cfg.RelayKey == "" {
+			logf("Printer: needs --server and --relay-key too, to fetch lyrics. Not printing.")
+		} else {
+			pr = NewPrinter(cfg.Printer, cfg.PrintCols, fetchLyrics(cfg.Server, cfg.RelayKey), logf)
+			t.obs = pr.Feed
+			go pr.Run()
+			logf("Lyrics printer on: %s", cfg.Printer)
+		}
+	}
 	srv := NewServer(p, origins, d, t, &cfg, logf)
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
@@ -111,6 +152,9 @@ func main() {
 		logf("Told to stop by the page.")
 	}
 	stopRelay()
+	if pr != nil {
+		pr.Close()
+	}
 	t.Clear()
 	time.Sleep(300 * time.Millisecond) // let the "nothing on show" reach Discord
 	d.Close()

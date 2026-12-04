@@ -17,6 +17,7 @@ import { slowdownAlert, missAlert, inviteOpenedAlert } from "./lib/notify.mjs";
 import { handleApi, handleOAuth, AVATAR_DIR, lastfmSend, lastfmStatus, lastfmPlayerStart, lastfmPlayerComplete, lastfmDisconnect, ipOf } from "./lib/api.mjs";
 import * as publicApi from "./lib/publicapi.mjs";
 import * as playerHost from "./lib/playerhost.mjs";
+import { lyricsAuth as rpcLyricsAuth } from "./lib/rpcrelay.mjs";
 import { rpcInfo, rpcFile } from "./lib/rpcdl.mjs";
 import * as partyHost from "./lib/partyhost.mjs";
 import { discordOn } from "./lib/discord.mjs";
@@ -1231,6 +1232,14 @@ http
       } });
       if (/^\/join\/[a-f0-9]{4,32}$/.test(u.pathname) && (req.method === "GET" || req.method === "HEAD")) { // a friend opening a shared link's invite
         return void sendBody(res, 200, req.method === "HEAD" ? "" : await fs.promises.readFile(WEB + "join.html"), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
+      }
+      if (u.pathname === "/api/rpc/lyrics" && req.method === "GET") { // the presence app's lyrics printer; same key as the Discord relay
+        rpcLyricsAuth(req);
+        const g = (k) => (u.searchParams.get(k) || "").slice(0, 200), title = g("title");
+        if (!title) throw httpError(400, "title is needed");
+        const list = await lyricsList({ title, artist: g("artist"), album: g("album"), duration: Number(g("duration")) || 0, isrc: "" });
+        if (!list.length) throw httpError(404, "No lyrics found for that song");
+        return json(res, publicApi.normalizeLyrics(list[0]), 200, { "Cache-Control": "no-store" });
       }
       if (u.pathname.startsWith("/api/play/")) return await playApi(req, res, u);
       if (u.pathname.startsWith("/api/")) return await handleApi(req, res, u.pathname.slice(4));
