@@ -1234,12 +1234,14 @@ http
         return void sendBody(res, 200, req.method === "HEAD" ? "" : await fs.promises.readFile(WEB + "join.html"), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
       }
       if (u.pathname === "/api/rpc/lyrics" && req.method === "GET") { // the presence app's lyrics printer; same key as the Discord relay
-        rpcLyricsAuth(req);
-        const g = (k) => (u.searchParams.get(k) || "").slice(0, 200), title = g("title");
-        if (!title) throw httpError(400, "title is needed");
-        const list = await lyricsList({ title, artist: g("artist"), album: g("album"), duration: Number(g("duration")) || 0, isrc: "" });
-        if (!list.length) throw httpError(404, "No lyrics found for that song");
-        return json(res, publicApi.normalizeLyrics(list[0]), 200, { "Cache-Control": "no-store" });
+        try {
+          rpcLyricsAuth(req);
+          const g = (k) => (u.searchParams.get(k) || "").slice(0, 200), title = g("title");
+          if (!title) throw httpError(400, "title is needed");
+          const list = await lyricsList({ title, artist: g("artist"), album: g("album"), duration: Number(g("duration")) || 0, isrc: "" });
+          if (!list.length) throw httpError(404, "No lyrics found for that song");
+          return json(res, publicApi.normalizeLyrics(list[0]), 200, { "Cache-Control": "no-store" });
+        } catch (e) { return json(res, { error: { status: e.status || 502, message: e.message } }, e.status || 502); }
       }
       if (u.pathname.startsWith("/api/play/")) return await playApi(req, res, u);
       if (u.pathname.startsWith("/api/")) return await handleApi(req, res, u.pathname.slice(4));
