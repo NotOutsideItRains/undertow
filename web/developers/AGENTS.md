@@ -34,8 +34,8 @@ All `GET`, JSON. `id`s are strings. Songs from the owner's own Subsonic servers 
 | Path | What it returns |
 | --- | --- |
 | `/v1/search?q=<text>&type=track\|album\|artist&limit=1..50&offset=0..500` | Search. `type` defaults to `track`. Tracks can include the owner's own library. |
-| `/v1/tracks/{id}` | One track: `title`, `artists[]`, `album{id,title,cover}`, `duration` (seconds), `isrc`, `audioQuality`, `explicit`… |
-| `/v1/albums/{id}?limit&offset` | An album and its tracks |
+| `/v1/tracks/{id}` | One track: `title`, `artists[]`, `album{id,title,cover}`, `duration` (seconds), `isrc`, `audioQuality`, `explicit`, `ai`… |
+| `/v1/albums/{id}?limit&offset` | An album (with its own `ai` flag) and its tracks |
 | `/v1/playlists/{uuid}` | A playlist and its tracks |
 | `/v1/mixes/{id}` | A mix and its tracks |
 | `/v1/artists/{id}` | An artist |
@@ -43,6 +43,15 @@ All `GET`, JSON. `id`s are strings. Songs from the owner's own Subsonic servers 
 | `/v1/tracks/{id}/lyrics` | Lyrics (synced when available). **API keys only**, and only if an admin turned lyrics on for the key. |
 
 Typical flow: `search` → pick a track `id` → `tracks/{id}` for details → `tracks/{id}/stream` for audio.
+
+### AI-generated music (`ai`)
+
+Every track and album has a boolean `ai`. It comes from TIDAL, which marks releases it knows to be AI-generated, and Undertow passes it through unchanged.
+
+- `ai: true` means TIDAL has labelled it as AI-generated. Tell the person, and don't present it as a human artist's work. If they asked for music "by" someone, say when a result is labelled AI.
+- `ai: false` only means TIDAL has **not** labelled it. It does not prove a human made it, so don't claim that.
+- An album and its tracks are labelled separately; check both. Songs from the owner's own Subsonic servers always show `false`, because nothing labels them.
+- To skip AI music, filter on it yourself (`results.filter(t => !t.ai)`). There is no server-side filter, and a page of search results may then have fewer items than `limit`.
 
 ## Audio
 
@@ -125,6 +134,7 @@ curl -X POST {{ORIGIN}}/oauth/token -d grant_type=refresh_token -d refresh_token
 1. Ask for the smallest scopes; explain to the person why.
 2. Keep tokens and secrets out of logs and out of anything you show the person.
 3. On `429`, wait `Retry-After`. On `401` with an OAuth token, refresh once, then re-authorize.
-4. Cache what you can (track details, covers); don't poll `currently-playing` faster than every second or two.
-5. Don't resell or republish the audio, and don't use it to build a copy of the library.
-6. If something isn't allowed, say so and ask the human to change the key or app settings; don't look for a way around it.
+4. Pass on the `ai` label when you recommend or play something.
+5. Cache what you can (track details, covers); don't poll `currently-playing` faster than every second or two.
+6. Don't resell or republish the audio, and don't use it to build a copy of the library.
+7. If something isn't allowed, say so and ask the human to change the key or app settings; don't look for a way around it.
