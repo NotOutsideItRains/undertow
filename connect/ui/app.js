@@ -7,10 +7,15 @@ const ICON = {
   check: "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z", speaker: "M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z",
 };
 const svg = (d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", "24"); s.setAttribute("height", "24"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("fill", "currentColor"); p.setAttribute("d", d); s.append(p); return s; };
-const setIcon = (el, name) => el.replaceChildren(svg(ICON[name]));
+// Icons are Kubai Icons (layered, they move on hover) where icons.js loaded, else the plain shapes above. Only redrawn when the name changes, so an animation is not cut off every second.
+const KUBAI = { play: "play", pause: "pause", skip: "skip", stop: "stop", vol: "vol" };
+const setIcon = (el, name) => {
+  if (el.dataset.icon === name) return;
+  el.dataset.icon = name;
+  el.replaceChildren(window.UCIcons && KUBAI[name] ? window.UCIcons.make(KUBAI[name], { size: 24 }) : svg(ICON[name]));
+};
 const time = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-let toastTimer;
-const toast = (t) => { const e = $("toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("on"), 3500); };
+const toast = (t, o) => window.UCToast.show(t, o);
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-UC": "1" }, body: JSON.stringify(body) };
@@ -54,7 +59,7 @@ function render() {
   $("album").textContent = n.has_track ? n.album : "";
   const cov = $("cover");
   if (n.cover) { if (!cov.firstChild || cov.firstChild.tagName !== "IMG" || cov.firstChild.src !== n.cover) { const i = new Image(); i.alt = ""; i.src = n.cover; cov.replaceChildren(i); } }
-  else if (!cov.firstChild || cov.firstChild.tagName === "IMG") cov.replaceChildren(svg(ICON.speaker));
+  else if (!cov.firstChild || cov.firstChild.tagName === "IMG") cov.replaceChildren(window.UCIcons ? window.UCIcons.make("speaker", { size: 64 }) : svg(ICON.speaker));
   setIcon($("toggle"), n.playing ? "pause" : "play"); $("toggle").setAttribute("aria-label", n.playing ? "Pause" : "Play");
   $("toggle").disabled = $("skip").disabled = $("stop").disabled = !n.has_track;
   $("seek").disabled = !n.has_track || !n.dur;
@@ -65,6 +70,7 @@ function render() {
   if (!st.player_ok) { err.hidden = false; err.textContent = "No player found on this computer. Install mpv: sudo apt install mpv"; }
   info();
 }
+const getState = () => st;
 let delayBusy = false;
 $("delay").addEventListener("input", (e) => { delayBusy = true; $("delayText").textContent = Math.round(e.target.value) + " ms"; });
 $("delay").addEventListener("change", async (e) => { try { await api("settings", { delay_ms: e.target.value }); toast("Delay saved."); } catch (er) { toast(er.message); } delayBusy = false; });
@@ -73,10 +79,10 @@ function info() {
     if (!delayBusy) { $("delay").value = st.sync.delay_ms; $("delayText").textContent = st.sync.delay_ms + " ms"; }
     const c = st.sync.clock; $("clockText").textContent = c ? `Distance to the server: round trip ${c.rtt} ms. The clocks are matched to within about half of that.` : "Measuring the distance to the server…";
   }
-  const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Clock match with the server", st.sync && st.sync.clock ? "round trip " + st.sync.clock.rtt + " ms" : "measuring"], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
+  const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ...(st.termux ? [["Running in Termux", "This phone is a speaker"]] : []), ["Clock match with the server", st.sync && st.sync.clock ? "round trip " + st.sync.clock.rtt + " ms" : "measuring"], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
   $("info").replaceChildren(...rows.map(([k, v]) => { const li = document.createElement("md-list-item"); const h = document.createElement("div"); h.slot = "headline"; h.textContent = v; const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = k; li.append(h, s); return li; }));
   dlnaInfo();
-  const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
+  const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; tvBgSet = !!t.bg; $("tvBg").value = t.bg || "#0b0d12"; $("tvDynamic").selected = t.dynamic; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
 }
 // ---- DLNA
 let dlnaBusy = false;
@@ -93,7 +99,7 @@ $("dlna").addEventListener("change", async (e) => {
 });
 let pollOk = true;
 async function poll() {
-  try { st = await api("state"); render(); setLink(true); if (st.job.busy || lastJobBusy) jobUpdate(st.job); } catch (e) { setLink(false, e.message); }
+  try { st = await api("state"); window.UCToast.build(st.build); render(); setLink(true); if (st.job.busy || lastJobBusy) jobUpdate(st.job); } catch (e) { setLink(false, e.message); }
 }
 function setLink(ok, msg) { const l = $("link"); if (!ok) { l.label = msg && /key/i.test(msg) ? "Locked" : "Offline"; } pollOk = ok; }
 
@@ -116,7 +122,7 @@ function btRow(d) {
   else if (d.paired) a.append(btn("Connect", "tonal", act("connect")));
   else a.append(btn("Pair", "tonal", act("pair")));
   if (d.paired) a.append(btn("Forget", "text", act("remove")));
-  const ic = document.createElement("md-icon"); ic.slot = "start"; ic.append(svg(ICON.bt));
+  const ic = document.createElement("md-icon"); ic.slot = "start"; ic.append(window.UCIcons ? window.UCIcons.make("bt") : svg(ICON.bt));
   li.append(ic, h, s, a);
   return li;
 }
@@ -173,7 +179,7 @@ function scheduleApply() {
 }
 
 // ---- tv
-let tvBusy = false, tvUrl = "";
+let tvBusy = false, tvUrl = "", tvBgSet = false;
 async function loadLinks() { try { const l = await api("links"); tvUrl = location.origin + l.tv_path; $("tvLink").textContent = tvUrl; } catch (e) { toast(e.message); } }
 $("tvCopy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(tvUrl); toast("Copied."); } catch { toast("Select the address and copy it by hand."); } });
 $("tvOpen").addEventListener("click", () => { if (tvUrl) window.open(tvUrl, "_blank", "noopener"); });
@@ -181,13 +187,18 @@ let saveTimer;
 function saveTv() {
   tvBusy = true; clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    try { await api("settings", { tv: { name: $("tvName").value, layout: $("tvLayout").value, theme: $("tvTheme").value, accent: $("tvAccent").value, blur: $("tvBlur").selected, clock: $("tvClock").selected, idle: $("tvIdle").value } }); toast("Saved."); }
+    try { const r = await api("settings", { tv: { name: $("tvName").value, layout: $("tvLayout").value, theme: $("tvTheme").value, accent: $("tvAccent").value, bg: tvBgSet ? $("tvBg").value : "", dynamic: $("tvDynamic").selected, wall_dim: +$("wDim").value, wall_idle: $("wIdle").value, wall_cover: $("wCover").value, blur: $("tvBlur").selected, clock: $("tvClock").selected, idle: $("tvIdle").value } }); st.tv = r.tv; toast("Saved.", { kind: "ok" }); }
     catch (e) { toast(e.message); }
     tvBusy = false;
   }, 500);
 }
+$("tvBg").addEventListener("input", () => { tvBgSet = true; saveTv(); });
+$("tvBgReset").addEventListener("click", () => { tvBgSet = false; $("tvBg").value = "#0b0d12"; saveTv(); });
 ["tvName", "tvAccent"].forEach((i) => $(i).addEventListener("input", saveTv));
-["tvLayout", "tvTheme", "tvIdle", "tvBlur", "tvClock"].forEach((i) => $(i).addEventListener("change", saveTv));
+["tvLayout", "tvTheme", "tvIdle", "tvBlur", "tvClock", "tvDynamic"].forEach((i) => $(i).addEventListener("change", saveTv));
+
+// ---- tab icons (Kubai Icons)
+if (window.UCIcons) document.querySelectorAll("#tabs md-tab").forEach((t, i) => { const e = window.UCIcons.make(["music", "speaker", "tv", "board", "settings"][i], { size: 22 }); e.slot = "icon"; t.append(e); });
 
 // ---- go
 let start = 0; try { start = Math.min(4, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
@@ -196,4 +207,4 @@ showTab(start);
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
 setInterval(() => { if (!document.hidden && tab === 1) { loadBt(); loadSinks(); } }, 6000);
 
-export { api, toast, $ };
+export { api, toast, $, saveTv, getState };

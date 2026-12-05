@@ -79,6 +79,20 @@ By default the TV page shows a clock when nothing is playing. Turn on the **Boar
 - Feeds are refreshed every 15 minutes, at most 8 sources on the whole board, and only while the board is on screen.
 - The receiver does all the fetching (at most every 10 minutes, and only while the board is on screen with a weather widget); the TV page only talks to the receiver. Only the control key can change any of this, and only `http` and `https` addresses with small answers are fetched.
 
+## 4c. Backgrounds: colors, wallpapers, dynamic colors
+
+On the control page's **TV** tab you can change what is behind the text:
+
+- **Background color** and **Accent color**: pick any color (Default puts the theme's color back).
+- **Wallpapers**: *Add pictures* (JPEG, PNG or WebP). Big pictures are shrunk to about 1920 pixels wide in your browser first; the receiver keeps up to 24 (8 MB each) in `~/.config/undertow-connect/wallpapers`. Choose one for the idle screen (clock and board) and one for while a song plays; *Dim* darkens it so the text stays readable. While a song plays, the wallpaper replaces the blurred cover. Each board scene can also have its own picture or color (Board tab, under the scene's name), which wins over the TV tab's setting while that scene shows.
+- **Dynamic colors**: like Material You. The receiver looks at the cover of the song (or the wallpaper, when nothing plays) and colors the background, the text and the accent to match, dark or light as chosen under *Colors*. It fades between songs. It replaces the background and accent colors while it is on, except in a scene that has its own color.
+
+Safety: only the owner (the control page's key) can add or delete pictures; the TV page can only read them. The type is decided from the picture's first bytes (SVG is refused, it can carry scripts). For the dynamic colors, the receiver fetches the cover of the song that is playing (and nothing else) and serves it from its own address, so the TV page may read its pixels.
+
+## 4d. "The receiver was updated" notice
+
+The pages remember which version of the page files they were loaded with. When the receiver is updated (it downloads fresh page files each time it starts), the control page shows a small toast with a *Refresh now* button, and the TV page shows one asking you to reload it. Toasts follow the look of [Sileo](https://github.com/hiaaryan/sileo) (a dark pill that springs in), written in plain CSS and JavaScript because Sileo itself needs React. Icons on the control page are [Kubai Icons](https://github.com/kubai087/kubai-icons) (layered, animated on hover), bundled into one local file (`ui/icons.js`, MIT).
+
 ## 5. Groups: several receivers playing together
 
 In Monochrome's speaker menu choose **Make a group…**, name it and tick two or more of your devices (a Pi in the kitchen and one in the living room, say). A group is picked like a device, and every member plays the same song at the same moment.
@@ -130,6 +144,23 @@ python3 undertow-connect.py --print-systemd
 ```
 
 prints a systemd **user** service and the three commands to enable it (a user service because the sound and Bluetooth belong to your login; `loginctl enable-linger` starts it at boot).
+
+## 9. A phone as a speaker (Termux)
+
+A phone (or tablet) running [Termux](https://termux.dev) can be a receiver like any other: it plays on its own speaker, a Bluetooth speaker or a cable, and it can be in a **group** with your Raspberry Pi so they start every song at the same moment (Monochrome's speaker button, *Group*). It needs no root to play. In Termux:
+
+```bash
+curl -fsSL https://YOUR-MONOCHROME-ADDRESS/__off/connect/termux.sh | sh -s -- --server https://YOUR-MONOCHROME-ADDRESS --name "Kitchen phone"
+```
+
+It installs python, mpv and pulseaudio, downloads the receiver, writes `~/undertow-connect/start.sh` (keeps the phone awake, starts the sound server, runs the receiver) and pairs. Afterwards start it with `~/undertow-connect/start.sh`. If the *Termux:Boot* app is installed it also starts at boot, and with the *Termux:API* app the phone is kept awake.
+
+- **Root** (`--root`) is optional: it only exempts Termux from Android's battery saving (`dumpsys deviceidle whitelist`, `appops RUN_IN_BACKGROUND`) so playback is not stopped with the screen off. Without root, turn off battery optimization for Termux in the phone's settings.
+- **Sound**: mpv uses PulseAudio when it is running, else Android's own audio output (`--ao=opensles`). The Speakers tab lists the outputs PulseAudio knows about; Bluetooth pairing from the control page needs `bluetoothctl`, which Android does not have, so pair the speaker in the phone's Bluetooth settings.
+- **Staying in step**: phones add their own output delay. In a group, play the same song on the phone and the Pi, then move the *output delay* slider on the Speakers tab until they line up. It is remembered.
+- The control page's Device tab shows *Running in Termux*, and the TV page and control page of the phone work like the Pi's (open `http://PHONE-IP:8765`).
+
+Not tested on a real phone yet: the script was run against stand-ins for Termux's commands, and the receiver's phone-specific code (detecting Termux, the `opensles` fallback) is covered by unit tests.
 
 ## Tests
 

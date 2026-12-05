@@ -1,0 +1,26 @@
+/* Toasts for the control page and the TV page. The look and the spring come from Sileo (MIT, github.com/hiaaryan/sileo), redone in plain CSS and JS because Sileo needs React. */
+:root{--st-spring:linear(0,.002 .6%,.007 1.2%,.015 1.8%,.026 2.4%,.041 3.1%,.06 3.8%,.108 5.3%,.157 6.6%,.214 8%,.467 13.7%,.577 16.3%,.631 17.7%,.682 19.1%,.73 20.5%,.771 21.8%,.808 23.1%,.844 24.5%,.874 25.8%,.903 27.2%,.928 28.6%,.952 30.1%,.972 31.6%,.988 33.1%,1.01 35.7%,1.025 38.5%,1.034 41.6%,1.038 45%,1.035 50.1%,1.012 64.2%,1.003 73%,.999 83.7%,1);
+  --st-ok:#34c759;--st-info:#4aa8ff;--st-warn:#f5b301;--st-err:#ff5a4d;--st-action:#6d8bff}
+#toasts{position:fixed;z-index:50;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;width:min(380px,calc(100vw - 24px))}
+.st{pointer-events:auto;box-sizing:border-box;width:100%;background:#0c0c0e;color:#f5f5f7;border-radius:20px;box-shadow:0 8px 30px rgba(0,0,0,.35);overflow:hidden;
+  display:grid;grid-template-columns:auto 1fr;gap:0 10px;align-items:center;padding:9px 14px 9px 10px;min-height:40px;
+  opacity:0;transform:translateY(-14px) scale(.92);transition:transform .4s var(--st-spring),opacity .25s ease,max-height .5s var(--st-spring);max-height:44px;font:500 14px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer}
+.st.in{opacity:1;transform:none}
+.st.open{max-height:200px;border-radius:22px}
+.st.out{opacity:0;transform:translateY(-10px) scale(.95);transition:transform .3s ease,opacity .25s ease}
+.st .ic{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 22%,transparent);flex:none}
+.st .ic svg{width:16px;height:16px}
+.st .t{color:var(--c);font-weight:600}
+.st .d{grid-column:2;color:#c9c9d1;font-weight:400;font-size:13px;opacity:0;transform:translateY(-4px);transition:opacity .3s .1s,transform .45s .1s var(--st-spring);margin-top:4px}
+.st.open .d{opacity:1;transform:none}
+.st .a{grid-column:2;justify-self:start;margin-top:8px;border:0;border-radius:99px;padding:6px 14px;font:600 13px system-ui,sans-serif;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c);cursor:pointer}
+.st .a:hover{background:color-mix(in srgb,var(--c) 34%,transparent)}
+.st[data-k=ok]{--c:var(--st-ok)}.st[data-k=info]{--c:var(--st-info)}.st[data-k=warn]{--c:var(--st-warn)}.st[data-k=err]{--c:var(--st-err)}.st[data-k=action]{--c:var(--st-action)}
+/* on the TV page: bigger, bottom of the screen, nothing to click */
+body.tvpage #toasts{top:auto;bottom:4vmin;width:min(70vw,900px)}
+body.tvpage .st{font-size:max(18px,2.6vmin);border-radius:3vmin;padding:1.6vmin 2.4vmin;max-height:none;transform:translateY(14px) scale(.92);cursor:default}
+body.tvpage .st.in{transform:none}
+body.tvpage .st .ic{width:max(30px,4vmin);height:max(30px,4vmin)}
+body.tvpage .st .ic svg{width:60%;height:60%}
+body.tvpage .st .d{font-size:max(15px,2.1vmin)}
+@media (prefers-reduced-motion:reduce){.st,.st .d{transition:opacity .2s}}

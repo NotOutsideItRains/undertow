@@ -1,5 +1,6 @@
 // The Board tab: presets, a grid you drag and resize widgets on, and the weather place. Text from the receiver always goes in with textContent.
 import { api, toast, $ } from "/ui/app.js";
+import { fillWallSelect } from "/ui/wallpapers.js";
 
 const COLS = 12, ROWS = 8;
 const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts", photos: "Photos", sun: "Sun and moon", status: "Pi status", countdown: "Countdown", ha: "Home Assistant", recent: "Recently played" };
@@ -237,7 +238,19 @@ function scenesUi() {
     const rm = mk("md-button", { color: "text", textContent: "Remove this scene" }); rm.addEventListener("click", () => { board.scenes.splice(board.scenes.indexOf(sc), 1); cur = Math.max(0, cur - 1); sel = null; draw(); scenesUi(); save(); });
     box.append(mk("p", { className: "sub", textContent: "With more than one scene, the TV page shows them in turn, with a fade between." }), n, sec, rm);
   } else box.append(mk("p", { className: "sub small", textContent: "Add a second scene and the TV page will take turns, for example photos, then the news, then the weather." }));
+  // this scene's own background (empty: the board's picture or color from the TV tab)
+  sc.bg = sc.bg || { color: "", wall: "" };
+  const wsel = mk("md-select", { label: "Picture behind this scene" }); fillWallSelect(wsel, sc.bg.wall, "None (use the TV tab's setting)");
+  wsel.addEventListener("change", () => { sc.bg.wall = wsel.value; save(); });
+  const col = mk("input", { type: "color", value: sc.bg.color || "#0b0d12" }); col.setAttribute("aria-label", "Background color of this scene");
+  col.addEventListener("input", () => { sc.bg.color = col.value; save(); });
+  const none = mk("md-button", { color: "text", textContent: "Default" }); none.addEventListener("click", () => { sc.bg.color = ""; col.value = "#0b0d12"; save(); });
+  const crow = mk("label", { className: "row spread" }); crow.append("Background color of this scene", mk("span", { className: "row" }));
+  crow.lastChild.append(col, none);
+  box.append(wsel, crow);
 }
+
+document.addEventListener("uc-walls", () => { if (board) scenesUi(); });
 
 // ---- weather
 let hits = [], pick = null;
