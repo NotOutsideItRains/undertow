@@ -327,5 +327,136 @@ class WebBoardTests(unittest.TestCase):
             self.assertIn(name, self.a.UI_FILES)
 
 
+RSS = b"""<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Show &amp; Tell</title>
+<itunes:image href="https://img.example/a.jpg"/>
+<item><title>Old one</title><pubDate>Mon, 01 Dec 2025 10:00:00 GMT</pubDate></item>
+<item><title>Big news &lt;b&gt;now&lt;/b&gt; - The Paper</title><source url="http://x">The Paper</source><pubDate>Fri, 04 Dec 2026 10:00:00 GMT</pubDate></item>
+<item><title></title></item></channel></rss>"""
+ATOM = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Blog</title><logo>http://insecure.example/l.png</logo>
+<entry><title>Hello</title><updated>2026-12-04T09:00:00Z</updated></entry><entry><title>Newer</title><published>2026-12-05T09:00:00+00:00</published></entry></feed>"""
+
+
+class FeedTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="boardtest-")
+        self.a = load_agent(self.dir)
+        self.pages = {}
+        self.calls = []
+        self.a.fetch_bytes = self.fake
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def fake(self, url, headers=None, timeout=8, limit=0):
+        self.calls.append(url)
+        v = self.pages.get(url)
+        if isinstance(v, Exception):
+            raise v
+        if v is None:
+            raise ValueError("unexpected " + url)
+        return v
+
+    def test_rss(self):
+        f = self.a.parse_feed(RSS)
+        self.assertEqual((f["title"], f["image"]), ("Show & Tell", "https://img.example/a.jpg"))
+        self.assertEqual([i["title"] for i in f["items"]], ["Big news now", "Old one"])  # newest first, tags and the paper's name removed, empty titles dropped
+        self.assertEqual(f["items"][0]["source"], "The Paper")
+        self.assertEqual(f["items"][1]["source"], "Show & Tell")
+        self.assertTrue(f["items"][0]["ts"] > f["items"][1]["ts"] > 0)
+
+    def test_atom_and_http_images_are_dropped(self):
+        f = self.a.parse_feed(ATOM)
+        self.assertEqual([i["title"] for i in f["items"]], ["Newer", "Hello"])
+        self.assertEqual(f["image"], "")  # http image: the TV page only shows https
+
+    def test_bad_feeds(self):
+        for junk in (b"<html><body>hi</body></html>", b"not xml", b"", b"<rss><nothing/></rss>"):
+            with self.assertRaises(ValueError):
+                self.a.parse_feed(junk)
+        bomb = b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><rss><channel><title>&b;</title></channel></rss>'
+        with self.assertRaises(ValueError):
+            self.a.parse_feed(bomb)
+
+    def test_count_is_limited(self):
+        many = b"<rss><channel><title>t</title>" + b"".join(b"<item><title>n%d</title></item>" % i for i in range(100)) + b"</channel></rss>"
+        self.assertEqual(len(self.a.parse_feed(many)["items"]), 12)
+
+    def test_fetch_bytes_refuses_other_schemes(self):
+        self.a.fetch_bytes = None
+        spec = importlib.util.spec_from_file_location("agent2", os.path.join(HERE, "agent.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        for u in ("file:///etc/passwd", "ftp://x/y"):
+            with self.assertRaises(ValueError):
+                m.fetch_bytes(u)
+
+    def test_feeds_cache_and_failure(self):
+        self.pages["http://f/1"] = RSS
+        fe = self.a.Feeds()
+        for _ in range(100):
+            r = fe.get(["http://f/1"])
+            if r["http://f/1"]["data"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(r["http://f/1"]["data"]["title"], "Show & Tell")
+        for _ in range(5):
+            fe.get(["http://f/1"])
+        time.sleep(0.1)
+        self.assertEqual(len(self.calls), 1)
+        self.pages["http://f/1"] = urllib.error.URLError("down")
+        fe.cache["http://f/1"]["at"] -= 901
+        for _ in range(100):
+            r = fe.get(["http://f/1"])
+            if r["http://f/1"]["error"]:
+                break
+            time.sleep(0.02)
+        self.assertTrue(r["http://f/1"]["error"])
+        self.assertTrue(r["http://f/1"]["data"])  # the old items stay on screen
+        fe.get([])
+        self.assertEqual(fe.cache, {})  # feeds no longer on the board are forgotten
+
+    def test_clean_feeds(self):
+        c = lambda o, t="news": self.a.clean_board({"widgets": [{"type": t, "opt": o}]}, self.a.BOARD_DEFAULTS)["widgets"][0]["opt"]
+        o = c({"feeds": ["http://a/1", "https://a/2", "https://a/2", "file:///etc/passwd", "javascript:x", 5, "https://a/3 x", "https://a/4", "https://a/5"], "count": 99})
+        self.assertEqual(o["feeds"], ["http://a/1", "https://a/2", "https://a/4", "https://a/5"])
+        self.assertEqual(o["count"], 8)
+        self.assertEqual(c({}, "podcasts"), {"feeds": [], "count": 2})
+        ws = [{"type": "news", "opt": {"feeds": ["http://a/%d" % i for i in range(4)]}} for _ in range(4)]
+        b = self.a.clean_board({"widgets": ws}, self.a.BOARD_DEFAULTS)
+        self.assertEqual(sum(len(w["opt"]["feeds"]) for w in b["widgets"]), 8)
+
+
+class WebFeedTests(WebBoardTests):
+    def setUp(self):
+        super().setUp()
+        self.pages = {"http://f/news": RSS, "http://f/pod": ATOM}
+        self.a.fetch_bytes = lambda url, headers=None, timeout=8, limit=0: self.pages[url] if url in self.pages else (_ for _ in ()).throw(urllib.error.URLError("nope"))
+
+    def test_display_carries_the_feeds_of_the_board_only(self):
+        self.req("POST", "/api/board", {"board": {"widgets": [{"type": "news", "w": 5, "h": 4, "opt": {"feeds": ["http://f/news"], "count": 3}}]}})
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        for _ in range(100):
+            d = self.req("GET", "/api/display", key="display")[1]
+            if d["feeds"]["http://f/news"]["data"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(d["feeds"]["http://f/news"]["data"]["items"][0]["title"], "Big news now")
+        self.assertNotIn("weather", d)  # no weather widget: no weather fetch
+
+    def test_feed_test_endpoint(self):
+        st, d = self.req("POST", "/api/feed/test", {"url": "http://f/pod"})
+        self.assertEqual((st, d["title"], d["items"]), (200, "Atom Blog", ["Newer", "Hello"]))
+        self.assertEqual(self.req("POST", "/api/feed/test", {"url": "file:///etc/passwd"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/feed/test", {"url": "http://f/missing"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/feed/test", {"url": "http://f/pod"}, key="display")[0], 401)
+
+    def test_podcast_search(self):
+        self.answers["itunes.apple.com"] = {"results": [{"collectionName": "Show", "artistName": "Me", "feedUrl": "https://feeds.example/show.xml"}, {"collectionName": "No feed"}, {"collectionName": "Bad", "feedUrl": "file:///x"}]}
+        st, d = self.req("POST", "/api/podcast/search", {"q": "show"})
+        self.assertEqual((st, d["results"]), (200, [{"name": "Show", "author": "Me", "url": "https://feeds.example/show.xml"}]))
+        self.assertEqual(self.req("POST", "/api/podcast/search", {"q": "s"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/podcast/search", {"q": "show"}, key="display")[0], 401)
+
+
 if __name__ == "__main__":
     unittest.main()

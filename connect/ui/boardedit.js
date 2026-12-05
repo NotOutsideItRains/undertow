@@ -2,8 +2,8 @@
 import { api, toast, $ } from "/ui/app.js";
 
 const COLS = 12, ROWS = 8;
-const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast" };
-const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2] };
+const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts" };
+const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2], news: [3, 2], podcasts: [3, 2] };
 const W = (type, x, y, w, h, opt = {}) => ({ id: "w" + Math.random().toString(36).slice(2, 8), type, x, y, w, h, opt });
 const CLOCK = { seconds: false, h24: false, date: true };
 const PRESETS = {
@@ -11,7 +11,18 @@ const PRESETS = {
   "Big clock": () => [W("clock", 0, 0, 12, 8, CLOCK)],
   "Weather first": () => [W("weather", 0, 0, 5, 8), W("forecast", 5, 0, 7, 8, { days: 5 })],
   "Dashboard": () => [W("clock", 0, 0, 6, 4, CLOCK), W("weather", 6, 0, 6, 4), W("forecast", 0, 4, 8, 4, { days: 5 }), W("text", 8, 4, 4, 4, { text: "Welcome home", size: 2 })],
+  "News and weather": () => [W("clock", 0, 0, 5, 3, CLOCK), W("weather", 0, 3, 5, 5), W("news", 5, 0, 7, 8, { feeds: [GNEWS.top()], count: 6 })],
 };
+const REGIONS = { "United States": ["en-US", "US", "US:en"], "United Kingdom": ["en-GB", "GB", "GB:en"], "Germany": ["de", "DE", "DE:de"], "France": ["fr", "FR", "FR:fr"], "Canada": ["en-CA", "CA", "CA:en"], "Australia": ["en-AU", "AU", "AU:en"], "India": ["en-IN", "IN", "IN:en"], "Spain": ["es", "ES", "ES:es"], "Italy": ["it", "IT", "IT:it"], "Netherlands": ["nl", "NL", "NL:nl"], "Brazil": ["pt-BR", "BR", "BR:pt-419"], "Japan": ["ja", "JP", "JP:ja"] };
+const TOPICS = { WORLD: "World", NATION: "National", BUSINESS: "Business", TECHNOLOGY: "Technology", ENTERTAINMENT: "Entertainment", SPORTS: "Sports", SCIENCE: "Science", HEALTH: "Health" };
+const qs = (r) => "hl=" + r[0] + "&gl=" + r[1] + "&ceid=" + encodeURIComponent(r[2]);
+const GNEWS = {
+  top: (region = "United States") => "https://news.google.com/rss?" + qs(REGIONS[region]),
+  topic: (t, region) => "https://news.google.com/rss/headlines/section/topic/" + t + "?" + qs(REGIONS[region]),
+  search: (q, region) => "https://news.google.com/rss/search?q=" + encodeURIComponent(q) + "&" + qs(REGIONS[region]),
+};
+const PRESET_FEEDS = { "BBC News, world": "https://feeds.bbci.co.uk/news/world/rss.xml", "The Guardian, world": "https://www.theguardian.com/world/rss", "NPR, top stories": "https://feeds.npr.org/1001/rss.xml", "Al Jazeera": "https://www.aljazeera.com/xml/rss/all.xml", "Hacker News, front page": "https://hnrss.org/frontpage", "Ars Technica": "https://feeds.arstechnica.com/arstechnica/index" };
+const titles = {}; // feed address -> name, for the list (filled when a source is added or checked)
 let board = null, haSet = false, sel = null, saveTimer = null, loaded = false;
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
@@ -25,9 +36,10 @@ function save(extra = {}) {
 function summary(w) {
   if (w.type === "clock") return (w.opt.h24 ? "13:45" : "1:45 PM") + (w.opt.date ? "\nMonday" : "");
   if (w.type === "text") return w.opt.text || "(empty)";
+  if (w.type === "news" || w.type === "podcasts") return (w.opt.feeds || []).length + (w.type === "news" ? " source(s)" : " podcast(s)");
   return NAMES[w.type];
 }
-function draw() {
+function draw(skipOpts) {
   const g = $("bgrid"); g.replaceChildren();
   for (const w of board.widgets) {
     const b = el("div", "bwx" + (w.id === sel ? " on" : ""));
@@ -37,7 +49,7 @@ function draw() {
     b.addEventListener("pointerdown", (e) => begin(e, w, e.target === h ? "size" : "move"));
     g.append(b);
   }
-  options();
+  if (!skipOpts) options();
 }
 function begin(e, w, mode) {
   e.preventDefault(); sel = w.id;
@@ -63,7 +75,7 @@ function options() {
   const sw = (label, key) => { const r = el("label", "row spread", label), s = document.createElement("md-switch"); s.selected = !!w.opt[key]; s.addEventListener("change", () => { w.opt[key] = s.selected; draw(); save(); }); r.append(s); box.append(r); };
   if (w.type === "clock") { sw("Show the date", "date"); sw("Show seconds", "seconds"); sw("24-hour clock", "h24"); }
   if (w.type === "text") {
-    const t = document.createElement("md-text-field"); t.label = "Text"; t.value = w.opt.text || ""; t.maxLength = 200; t.addEventListener("input", () => { w.opt.text = t.value; clearTimeout(t._d); t._d = setTimeout(draw, 300); save(); });
+    const t = document.createElement("md-text-field"); t.label = "Text"; t.value = w.opt.text || ""; t.maxLength = 200; t.addEventListener("input", () => { w.opt.text = t.value; clearTimeout(t._d); t._d = setTimeout(() => draw(true), 300); save(); });
     const z = document.createElement("md-select"); z.label = "Size"; z.innerHTML = '<md-select-option value="1"><div slot="headline">Small</div></md-select-option><md-select-option value="2"><div slot="headline">Medium</div></md-select-option><md-select-option value="3"><div slot="headline">Large</div></md-select-option>';
     z.value = String(w.opt.size || 2); z.addEventListener("change", () => { w.opt.size = +z.value; save(); });
     box.append(t, z);
@@ -72,10 +84,65 @@ function options() {
     const z = document.createElement("md-select"); z.label = "Days"; z.innerHTML = [2, 3, 4, 5].map((n) => `<md-select-option value="${n}"><div slot="headline">${n} days</div></md-select-option>`).join("");
     z.value = String(w.opt.days || 5); z.addEventListener("change", () => { w.opt.days = +z.value; save(); }); box.append(z);
   }
+  if (w.type === "news" || w.type === "podcasts") feedsUi(box, w);
   if (w.type === "weather" || w.type === "forecast") box.append(el("p", "sub small", "Choose the place below, in Weather."));
   const del = document.createElement("md-button"); del.color = "text"; del.textContent = "Remove this widget";
   del.addEventListener("click", () => { board.widgets = board.widgets.filter((x) => x !== w); sel = null; draw(); save(); });
   box.append(del);
+}
+
+// ---- news and podcast sources
+const mk = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+function opts(label, map, value) { const s = mk("md-select", { label }); for (const [k, v] of Object.entries(map)) { const o = mk("md-select-option"); o.value = k; const h = mk("div", { textContent: v }); h.slot = "headline"; o.append(h); s.append(o); } s.value = value; return s; }
+function addFeed(w, url, name) {
+  if (w.opt.feeds.includes(url)) return toast("That source is already there.");
+  if (w.opt.feeds.length >= 4) return toast("Four sources per widget is the most.");
+  if (board.widgets.reduce((n, x) => n + ((x.opt.feeds || []).length), 0) >= 8) return toast("Eight sources on the whole board is the most.");
+  w.opt.feeds.push(url); if (name) titles[url] = name; draw(); save();
+}
+async function checkAdd(w, url) {
+  try { const r = await api("feed/test", { url }); titles[r.url] = r.title; addFeed(w, r.url, r.title); toast("Found: " + (r.title || r.url) + (r.items[0] ? ". Latest: " + r.items[0] : "")); }
+  catch (e) { toast(e.message); }
+}
+function feedsUi(box, w) {
+  w.opt.feeds = w.opt.feeds || [];
+  const count = opts(w.type === "news" ? "Headlines to show" : "Episodes per podcast", Object.fromEntries((w.type === "news" ? [3, 4, 5, 6, 7, 8] : [1, 2, 3]).map((n) => [String(n), String(n)])), String(w.opt.count || (w.type === "news" ? 5 : 2)));
+  count.addEventListener("change", () => { w.opt.count = +count.value; save(); }); box.append(count);
+  box.append(mk("h3", { textContent: w.type === "news" ? "News sources" : "Podcasts" }));
+  if (!w.opt.feeds.length) box.append(mk("p", { className: "sub", textContent: "None yet. Add one below." }));
+  const list = mk("md-list");
+  for (const u of w.opt.feeds) {
+    const li = mk("md-list-item"), h = mk("div", { textContent: titles[u] || (() => { try { return new URL(u).hostname; } catch { return u; } })() }), sp = mk("div", { textContent: u }), rm = mk("md-button", { textContent: "Remove" });
+    h.slot = "headline"; sp.slot = "supporting-text"; rm.slot = "end"; rm.color = "text";
+    rm.addEventListener("click", () => { w.opt.feeds = w.opt.feeds.filter((x) => x !== u); draw(); save(); });
+    li.append(h, sp, rm); list.append(li);
+  }
+  box.append(list, mk("h3", { textContent: "Add a source" }));
+  const custom = () => { const f = mk("md-text-field", { label: "Or any feed address (RSS or Atom)", maxLength: 400 }), b = mk("md-button", { color: "tonal", textContent: "Check and add" }); b.addEventListener("click", () => f.value.trim() && checkAdd(w, f.value.trim())); box.append(f, b); };
+  if (w.type === "news") {
+    const kind = opts("Google News", { top: "Top stories", ...TOPICS, search: "Search for a word or phrase…" }, "top"), q = mk("md-text-field", { label: "Search for", maxLength: 80, hidden: true }), reg = opts("Country and language", Object.fromEntries(Object.keys(REGIONS).map((k) => [k, k])), "United States"), add = mk("md-button", { color: "tonal", textContent: "Add Google News" });
+    kind.addEventListener("change", () => { q.hidden = kind.value !== "search"; });
+    add.addEventListener("click", () => {
+      const r = reg.value, k = kind.value;
+      if (k === "search") { if (!q.value.trim()) return toast("Type what to search for."); addFeed(w, GNEWS.search(q.value.trim(), r), "Google News: " + q.value.trim()); }
+      else addFeed(w, k === "top" ? GNEWS.top(r) : GNEWS.topic(k, r), "Google News: " + (k === "top" ? "top stories" : TOPICS[k]) + " (" + r + ")");
+    });
+    const pre = opts("Newspapers and sites", Object.fromEntries(Object.keys(PRESET_FEEDS).map((k) => [k, k])), "BBC News, world"), padd = mk("md-button", { color: "tonal", textContent: "Add" });
+    padd.addEventListener("click", () => addFeed(w, PRESET_FEEDS[pre.value], pre.value));
+    box.append(kind, q, reg, add, pre, padd); custom();
+  } else {
+    const q = mk("md-text-field", { label: "Search for a podcast", maxLength: 80 }), go = mk("md-button", { color: "tonal", textContent: "Search" }), hits = mk("div");
+    const run = async () => {
+      try {
+        const r = await api("podcast/search", { q: q.value }); hits.replaceChildren(); if (!r.results.length) toast("No podcast with that name.");
+        const l = mk("md-list");
+        for (const p of r.results) { const li = mk("md-list-item", { type: "button" }), a = mk("div", { textContent: p.name }), b = mk("div", { textContent: p.author }); a.slot = "headline"; b.slot = "supporting-text"; li.append(a, b); li.addEventListener("click", () => { addFeed(w, p.url, p.name); hits.replaceChildren(); }); l.append(li); }
+        hits.append(l);
+      } catch (e) { toast(e.message); }
+    };
+    go.addEventListener("click", run); q.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+    box.append(q, go, hits); custom();
+  }
 }
 
 // ---- weather
@@ -129,7 +196,7 @@ $("bIdle").addEventListener("change", async (e) => { try { await api("settings",
 const ps = $("bPresets"); for (const name of Object.keys(PRESETS)) { const b = document.createElement("md-button"); b.color = "tonal"; b.textContent = name; b.addEventListener("click", () => { board.widgets = PRESETS[name](); sel = null; draw(); save(); }); ps.append(b); }
 $("bAdd").addEventListener("click", () => {
   const type = $("bType").value; if (board.widgets.length >= 12) return toast("That is enough widgets for one screen.");
-  const [w, h] = type === "clock" ? [4, 3] : type === "forecast" ? [4, 4] : [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, type === "clock" ? { ...CLOCK } : type === "text" ? { text: "Hello", size: 2 } : type === "forecast" ? { days: 5 } : {});
+  const [w, h] = type === "clock" ? [4, 3] : type === "forecast" || type === "news" || type === "podcasts" ? [4, 4] : [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, type === "clock" ? { ...CLOCK } : type === "text" ? { text: "Hello", size: 2 } : type === "forecast" ? { days: 5 } : type === "news" ? { feeds: [GNEWS.top()], count: 5 } : type === "podcasts" ? { feeds: [], count: 2 } : {});
   board.widgets.push(nw); sel = nw.id; draw(); save();
 });
 $("wSource").addEventListener("change", () => { board.weather.source = $("wSource").value; weatherUi(); save(); });

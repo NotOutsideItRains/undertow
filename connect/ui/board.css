@@ -25,3 +25,12 @@
 .fhi{text-align:right;font-variant-numeric:tabular-nums}
 .flo{text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
 #board[hidden]{display:none}
+.bw-news,.bw-podcasts{place-items:stretch;text-align:left;align-content:center}
+.newsw,.podw{display:grid;gap:2.2cqh;align-content:center}
+.nitem{min-width:0}
+.nhead{font-size:2.6vmin;font-size:max(12px,min(5cqw,7.5cqh));line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.nmeta{font-size:1.9vmin;font-size:max(10px,min(3.4cqw,5cqh));color:var(--dim);margin-top:.4cqh}
+.pshow{display:flex;gap:2.5cqw;align-items:flex-start;min-width:0}
+.pshow .ptext{display:grid;gap:1.2cqh;min-width:0;flex:1}
+.part{width:min(18cqw,22cqh);height:min(18cqw,22cqh);border-radius:1cqmin;object-fit:cover;flex:none}
+.ptitle{font-size:2.2vmin;font-size:max(11px,min(4.2cqw,6cqh));color:var(--accent)}

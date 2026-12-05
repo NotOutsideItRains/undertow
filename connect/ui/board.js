@@ -35,8 +35,8 @@
     },
     weather(w) {
       const root = el("div", "weatherw"); let last = "";
-      return { root, data(wx) {
-        const k = JSON.stringify(wx); if (k === last) return; last = k; root.replaceChildren();
+      return { root, data(all) {
+        const wx = all.weather, k = JSON.stringify(wx); if (k === last) return; last = k; root.replaceChildren();
         const d = wx && wx.data;
         if (!d) { root.append(el("div", "wmsg", wx && wx.error ? wx.error : "Getting the weather…")); return; }
         const top = el("div", "wtop"), temp = el("div", "wtemp", deg(d.temp));
@@ -51,8 +51,8 @@
     },
     forecast(w) {
       const root = el("div", "forecastw"); let last = "";
-      return { root, data(wx) {
-        const d = wx && wx.data, k = JSON.stringify(d || wx); if (k === last) return; last = k; root.replaceChildren();
+      return { root, data(dd) {
+        const wx = dd.weather, d = wx && wx.data, k = JSON.stringify(d || wx); if (k === last) return; last = k; root.replaceChildren();
         const days = d ? d.days.slice(0, w.opt.days || 5) : [];
         if (!days.length) { root.append(el("div", "wmsg", d ? "No forecast from this source." : wx && wx.error ? wx.error : "Getting the weather…")); return; }
         for (const day of days) {
@@ -61,6 +61,35 @@
         }
       } };
     },
+  };
+
+  const age = (ts) => { if (!ts) return ""; const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60)); return m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  function feedsOf(w, d) { return (w.opt.feeds || []).map((u) => ({ u, f: d.feeds && d.feeds[u] })); }
+  RENDER.news = (w) => {
+    const root = el("div", "newsw"); let last = "";
+    return { root, data(d) {
+      const fs = feedsOf(w, d), k = JSON.stringify(fs); if (k === last) return; last = k; root.replaceChildren();
+      if (!fs.length) { root.append(el("div", "wmsg", "No news source yet. Add one on the Board tab.")); return; }
+      const items = fs.flatMap(({ f }) => (f && f.data ? f.data.items : [])).sort((a, b) => b.ts - a.ts).slice(0, w.opt.count || 5);
+      if (!items.length) { const e = fs.map(({ f }) => f && f.error).find(Boolean); root.append(el("div", "wmsg", e ? "Could not get the news: " + e : "Getting the news…")); return; }
+      for (const i of items) { const row = el("div", "nitem"); row.append(el("div", "nhead", i.title), el("div", "nmeta", [i.source, age(i.ts)].filter(Boolean).join("  ·  "))); root.append(row); }
+    } };
+  };
+  RENDER.podcasts = (w) => {
+    const root = el("div", "podw"); let last = "";
+    return { root, data(d) {
+      const fs = feedsOf(w, d), k = JSON.stringify(fs); if (k === last) return; last = k; root.replaceChildren();
+      if (!fs.length) { root.append(el("div", "wmsg", "No podcast yet. Add one on the Board tab.")); return; }
+      for (const { u, f } of fs) {
+        const show = el("div", "pshow");
+        if (f && f.data && f.data.image) { const i = new Image(); i.alt = ""; i.referrerPolicy = "no-referrer"; i.src = f.data.image; i.className = "part"; show.append(i); }
+        const box = el("div", "ptext");
+        if (!f || !f.data) { box.append(el("div", "ptitle", host(u)), el("div", "nmeta", f && f.error ? "Could not read it: " + f.error : "Getting the episodes…")); }
+        else { box.append(el("div", "ptitle", f.data.title || host(u))); for (const e of f.data.items.slice(0, w.opt.count || 2)) { const r = el("div", "nitem"); r.append(el("div", "nhead", e.title), el("div", "nmeta", age(e.ts))); box.append(r); } }
+        show.append(box); root.append(show);
+      }
+    } };
   };
 
   let layoutKey = "", live = [];
@@ -77,7 +106,7 @@
         }
         if (!ws.length) root.append(el("div", "wmsg empty", "The board is empty. Add widgets on the Board tab of the control page."));
       }
-      for (const p of live) { if (p.tick) p.tick(); if (p.data) p.data(d.weather); }
+      for (const p of live) { if (p.tick) p.tick(); if (p.data) p.data(d); }
     },
   };
 })();

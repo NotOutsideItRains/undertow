@@ -61,9 +61,12 @@ TV page:       http://192.168.1.50:8765/tv?key=...
 By default the TV page shows a clock when nothing is playing. Turn on the **Board** tab's switch (or pick "Show the board" under **TV**, "When nothing is playing") and it shows widgets instead. When music starts the cover takes over, and the board comes back when it stops.
 
 - **Layout:** pick a preset (clock and weather, big clock, weather first, dashboard) and change it however you like: drag a widget to move it, drag its corner to resize it, click it to change its options, add or remove widgets. The screen is a grid of 12 by 8 cells.
-- **Widgets in this version:** clock (with date, seconds, 24-hour), text, weather, and a 5-day forecast.
+- **Widgets:** clock (with date, seconds, 24-hour), text, weather, a 5-day forecast, news headlines and podcasts.
 - **Weather from Open-Meteo** (free, no account): type your city, pick it from the list and answer "Is this the right place?". Only the coordinates are sent to Open-Meteo. Celsius or Fahrenheit.
 - **Weather from Home Assistant:** give the address (like `http://homeassistant.local:8123`) and a long-lived access token (your Home Assistant profile, Security), press **Find my entities**, and pick a weather entity or a temperature sensor. The token is stored in `web.json` on the receiver (readable only by you) and is never sent to a page again.
+- **News:** pick Google News (top stories, a topic, or a search, for your country and language), a newspaper from the short list, or paste any RSS or Atom address. Up to four sources per widget; the newest headlines from all of them are mixed, with the paper's name and how long ago.
+- **Podcasts:** search by name (this asks Apple's podcast directory, which sees only your search words) or paste a feed address. It shows each show's artwork (only if the feed gives an `https` address) and its latest episode titles.
+- Feeds are refreshed every 15 minutes, at most 8 sources on the whole board, and only while the board is on screen.
 - The receiver does all the fetching (at most every 10 minutes, and only while the board is on screen with a weather widget); the TV page only talks to the receiver. Only the control key can change any of this, and only `http` and `https` addresses with small answers are fetched.
 
 ## 5. Groups: several receivers playing together

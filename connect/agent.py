@@ -18,6 +18,8 @@ command line, so a song with a clever name cannot run anything. Use them in doub
 import argparse
 import configparser
 import collections
+import datetime
+import email.utils
 import hashlib
 import http.client
 import ipaddress
@@ -1798,7 +1800,7 @@ def clean_tv(d, base):
 # ---------------------------------------------------------------------------------------------------------------- the idle board (widgets on the TV page)
 # The Pi fetches everything the widgets show; the TV page only ever talks to this receiver. Addresses come from the owner (control page, key needed).
 BOARD_COLS, BOARD_ROWS = 12, 8
-WIDGET_TYPES = ("clock", "text", "weather", "forecast")
+WIDGET_TYPES = ("clock", "text", "weather", "forecast", "news", "podcasts")
 BOARD_DEFAULTS = {
     "widgets": [
         {"id": "w1", "type": "clock", "x": 0, "y": 0, "w": 7, "h": 8, "opt": {"seconds": False, "h24": False, "date": True}},
@@ -1849,7 +1851,20 @@ def clean_board(d, base):
                 opt = {"text": re.sub(r"[\x00-\x1f<>]", "", str(o.get("text", "")))[:200], "size": clean_int(o.get("size"), 1, 3, 2)}
             elif w["type"] == "forecast":
                 opt = {"days": clean_int(o.get("days"), 2, 5, 5)}
+            elif w["type"] in ("news", "podcasts"):
+                fs = []
+                for u in (o.get("feeds") if isinstance(o.get("feeds"), list) else [])[:20]:
+                    sp = urllib.parse.urlsplit(u.strip()) if isinstance(u, str) else None
+                    if sp and sp.scheme in ("http", "https") and sp.netloc and len(u.strip()) <= 400 and u.strip() not in fs and not re.search(r"[\x00-\x20<>\"]", u.strip()):
+                        fs.append(u.strip())
+                fs = fs[:4]
+                opt = {"feeds": fs, "count": clean_int(o.get("count"), 1, 8, 5 if w["type"] == "news" else 2)}
             ws.append({"id": wid, "type": w["type"], "x": x, "y": y, "w": clean_int(w.get("w"), 1, BOARD_COLS - x, 3), "h": clean_int(w.get("h"), 1, BOARD_ROWS - y, 3), "opt": opt})
+        used = 0  # no more than MAX_FEEDS feeds on the whole board
+        for w in ws:
+            if "feeds" in w["opt"]:
+                w["opt"]["feeds"] = w["opt"]["feeds"][: max(0, MAX_FEEDS - used)]
+                used += len(w["opt"]["feeds"])
         out["widgets"] = ws
     wc = d.get("weather")
     if isinstance(wc, dict):
@@ -2001,6 +2016,125 @@ class Weather:
         return out
 
 
+# ---- news and podcast feeds (RSS / Atom)
+FEED_LIMIT = 1_500_000
+MAX_FEEDS = 8  # across the whole board
+
+
+def fetch_bytes(url, headers=None, timeout=8, limit=FEED_LIMIT):
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("Only http and https addresses work.")
+    req = urllib.request.Request(url, headers={"User-Agent": f"undertow-connect/{VERSION}", "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("The feed was too big.")
+    return data
+
+
+def feed_text(s, n=200):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>|[\x00-\x1f]", " ", s or "")).strip()[:n]
+
+
+def feed_ts(s):
+    if not s:
+        return 0
+    try:
+        return int(email.utils.parsedate_to_datetime(s.strip()).timestamp())
+    except (TypeError, ValueError, IndexError):
+        pass
+    try:
+        return int(datetime.datetime.fromisoformat(s.strip().replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return 0
+
+
+def parse_feed(data, count=12):
+    """RSS or Atom bytes -> {"title", "image", "items": [{"title", "source", "ts"}]}. Pages are not trusted: entities are refused, everything is cut to size."""
+    if b"<!ENTITY" in data:
+        raise ValueError("That feed uses a feature that is not allowed.")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        raise ValueError("That address is not a news or podcast feed.")
+    ln = lambda e: e.tag.rsplit("}", 1)[-1] if isinstance(e.tag, str) else ""
+    kid = lambda e, name: next((c for c in e if ln(c) == name), None)
+    txt = lambda e, name: ((kid(e, name).text or "") if kid(e, name) is not None else "")
+    chan = kid(root, "channel") if ln(root) == "rss" or kid(root, "channel") is not None else root
+    if chan is None or ln(root) not in ("rss", "feed", "RDF"):
+        raise ValueError("That address is not a news or podcast feed.")
+    title, image = feed_text(txt(chan, "title"), 80), ""
+    for c in chan:
+        if ln(c) in ("image", "logo", "icon"):
+            u = c.get("href") or txt(c, "url") or (c.text or "")
+            if u.strip().startswith("https://") and len(u.strip()) <= 400:
+                image = u.strip()
+                break
+    entries = [e for e in (chan if ln(root) != "RDF" else root) if ln(e) in ("item", "entry")]
+    items = []
+    for e in entries[:60]:
+        t = feed_text(txt(e, "title"))
+        if not t:
+            continue
+        src = feed_text(txt(e, "source"), 60)
+        if src and t.endswith(" - " + src):  # Google News adds the paper's name to the headline
+            t = t[: -len(src) - 3].rstrip()
+        items.append({"title": t, "source": src or title, "ts": feed_ts(txt(e, "pubDate") or txt(e, "published") or txt(e, "updated") or txt(e, "date"))})
+    items.sort(key=lambda i: -i["ts"])  # newest first (stable: the feed's own order when there are no dates)
+    return {"title": title, "image": image, "items": items[:count]}
+
+
+class Feeds:
+    """The latest items of each feed in use, refreshed in the background (15 minutes, 2 minutes after a failure)."""
+    TTL, RETRY = 900, 120
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache = {}
+
+    def get(self, urls):
+        out = {}
+        with self.lock:
+            for u in list(self.cache):
+                if u not in urls:
+                    del self.cache[u]
+            for u in urls:
+                c = self.cache.setdefault(u, {"data": None, "error": "", "at": 0, "busy": False})
+                if not c["busy"] and time.time() - c["at"] > (self.RETRY if c["error"] else self.TTL):
+                    c["busy"] = True
+                    threading.Thread(target=self._fetch, args=(u,), daemon=True).start()
+                out[u] = {"data": c["data"], "error": c["error"]}
+        return out
+
+    def _fetch(self, url):
+        data, err = None, ""
+        try:
+            data = parse_feed(fetch_bytes(url))
+        except Exception as e:
+            err = (str(e) or e.__class__.__name__)[:120]
+        with self.lock:
+            c = self.cache.get(url)
+            if c is not None:
+                c["busy"], c["at"] = False, time.time()
+                if data:
+                    c["data"], c["error"] = data, ""
+                else:
+                    c["error"] = err or "Nothing in that feed."
+
+
+def podcast_search(q):
+    q = re.sub(r"[\x00-\x1f]", "", str(q)).strip()[:80]
+    if len(q) < 2:
+        raise ValueError("Type at least two letters of the podcast's name.")
+    j = http_json("https://itunes.apple.com/search?" + urllib.parse.urlencode({"media": "podcast", "limit": 8, "term": q}))
+    out = []
+    for r in j.get("results") or []:
+        u = r.get("feedUrl")
+        if isinstance(u, str) and urllib.parse.urlsplit(u).scheme in ("http", "https") and len(u) <= 400:
+            out.append({"name": feed_text(r.get("collectionName"), 80), "author": feed_text(r.get("artistName"), 60), "url": u})
+    return out
+
+
 def load_web():
     try:
         with open(WEB_FILE) as f:
@@ -2086,6 +2220,7 @@ class Web:
         self.ctx = ctx  # {"player", "cmds", "dev", "settings"}
         self.settings = load_web()
         self.weather = Weather()
+        self.feeds = Feeds()
         self.bt = BtJob()
         self.fails = {}
         self.lock = threading.Lock()
@@ -2281,6 +2416,9 @@ class Web:
             out["board"] = {"widgets": b["widgets"]}
             if any(w["type"] in ("weather", "forecast") for w in b["widgets"]):
                 out["weather"] = self.weather.get(b["weather"], self.settings.get("ha_token", ""))
+            urls = [u for w in b["widgets"] for u in w["opt"].get("feeds", [])]
+            if urls:
+                out["feeds"] = self.feeds.get(list(dict.fromkeys(urls)))
         return out
 
     def api(self, method, path, body):
@@ -2331,6 +2469,22 @@ class Web:
         if path == "/api/geocode":
             try:
                 return 200, {"results": geocode(body.get("q"))}
+            except (ValueError, OSError) as e:
+                return 400, {"error": str(e) or "Could not look that up."}
+        if path == "/api/feed/test":
+            u = body.get("url")
+            if not isinstance(u, str) or urllib.parse.urlsplit(u.strip()).scheme not in ("http", "https") or len(u) > 400:
+                return 400, {"error": "Enter a web address that starts with http:// or https://."}
+            try:
+                f = parse_feed(fetch_bytes(u.strip()), 3)
+                return 200, {"url": u.strip(), "title": f["title"], "items": [i["title"] for i in f["items"]]}
+            except urllib.error.HTTPError as e:
+                return 400, {"error": "That address answered with an error (%d)." % e.code}
+            except (OSError, ValueError) as e:
+                return 400, {"error": (str(e) or "Could not read that address.")[:120]}
+        if path == "/api/podcast/search":
+            try:
+                return 200, {"results": podcast_search(body.get("q"))}
             except (ValueError, OSError) as e:
                 return 400, {"error": str(e) or "Could not look that up."}
         if path == "/api/ha/entities":
