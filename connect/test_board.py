@@ -809,5 +809,32 @@ class WebExtrasTests(WebBoardTests):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class BoardAlwaysTests(WebBoardTests):
+    def play(self):
+        self.p.track = {"id": "1", "url": "http://srv.test/a", "dur": 10.0, "title": "T", "song": "T", "artist": "", "album": "", "cover": ""}
+        self.p.playing, self.p.base, self.p.t0 = True, 0.0, time.monotonic()
+
+    def test_setting_is_a_plain_boolean(self):
+        self.assertFalse(self.a.TV_DEFAULTS["board_always"])
+        self.assertTrue(self.a.clean_tv({"board_always": True}, self.a.TV_DEFAULTS)["board_always"])
+        self.assertFalse(self.a.clean_tv({"board_always": "yes"}, self.a.TV_DEFAULTS)["board_always"])
+        self.assertTrue(self.req("POST", "/api/settings", {"tv": {"board_always": True}})[1]["tv"]["board_always"])
+        self.assertTrue(self.req("POST", "/api/settings", {"tv": {"name": "x"}})[1]["tv"]["board_always"])  # a partial save keeps it
+
+    def test_board_is_sent_while_playing_only_when_asked(self):
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        self.play()
+        d = self.req("GET", "/api/display", key="display")[1]
+        self.assertNotIn("board", d)  # idle board: only when nothing plays
+        self.req("POST", "/api/settings", {"tv": {"board_always": True}})
+        d = self.req("GET", "/api/display", key="display")[1]
+        self.assertIn("board", d)
+        self.assertTrue(d["now"]["has_track"])  # what is playing is still sent, for a widget or the tab title
+
+    def test_always_does_not_need_the_idle_choice(self):
+        self.req("POST", "/api/settings", {"tv": {"idle": "clock", "board_always": True}})
+        self.assertIn("board", self.req("GET", "/api/display", key="display")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

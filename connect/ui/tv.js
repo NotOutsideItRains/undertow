@@ -21,10 +21,10 @@
     root.style.setProperty("--accent", t.accent);
     $("title").textContent = t.name || "";
     const playing = n.has_track;
-    $("clock").hidden = !t.clock || !playing;
+    const board = (t.board_always || (!playing && t.idle === "board")) && d.board && window.UCBoard;
+    $("clock").hidden = !t.clock || !playing || !!board;
     $("clock").textContent = clock();
-    const board = !playing && t.idle === "board" && d.board && window.UCBoard;
-    $("now").hidden = !playing; $("idle").hidden = playing || !!board; $("board").hidden = !board;
+    $("now").hidden = !playing || !!board; $("idle").hidden = playing || !!board; $("board").hidden = !board;
     if (board) window.UCBoard.update($("board"), d);
     $("off").style.display = !playing && t.idle === "blank" ? "block" : "none";
     if (!playing) {
@@ -41,7 +41,7 @@
       $("pos").textContent = time(p); $("dur").textContent = n.dur ? time(n.dur) : "";
       document.title = (n.playing ? "" : "Paused: ") + (n.title || "Now playing") + (n.artist ? " - " + n.artist : "");
     }
-    const bg = $("bg"), show = t.blur && playing && n.cover;
+    const bg = $("bg"), show = t.blur && playing && n.cover && !board;
     bg.style.opacity = show ? ".55" : "0";
     if (show && bg.dataset.u !== n.cover) { bg.dataset.u = n.cover; paintBg(n.cover); }
   }

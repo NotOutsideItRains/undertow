@@ -1773,7 +1773,7 @@ class DlnaControl:
 
 
 
-TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "lyrics": False}
+TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "board_always": False, "lyrics": False}
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -1789,7 +1789,7 @@ def clean_tv(d, base):
         out["theme"] = d["theme"]
     if isinstance(d.get("accent"), str) and HEX.match(d["accent"]):
         out["accent"] = d["accent"]
-    for k in ("blur", "clock"):
+    for k in ("blur", "clock", "board_always"):
         if isinstance(d.get(k), bool):
             out[k] = d[k]
     if d.get("idle") in ("clock", "blank", "logo", "board"):
@@ -2747,7 +2747,7 @@ class Web:
         a = pl.about()
         t = self.settings["tv"]
         out = {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
-        if t["idle"] == "board" and not a["has_track"]:  # the board is only sent (and the weather only fetched) while it is on screen
+        if t["board_always"] or (t["idle"] == "board" and not a["has_track"]):  # the board is only sent (and the weather only fetched) while it is on screen
             b = self.settings["board"]
             allw = board_widgets(b)
             out["board"] = {"scenes": [{**sc, "widgets": [{**w, "opt": {k: v for k, v in w["opt"].items() if k != "folder"}} for w in sc["widgets"]]} for sc in b["scenes"]]}  # the page never learns where a folder is
