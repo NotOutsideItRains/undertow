@@ -15,8 +15,9 @@ export AUDIO_CACHE_DIR="${AUDIO_CACHE_DIR:-$D/audio-cache}"
 export AUDIO_TMP_DIR="${AUDIO_TMP_DIR:-$D/audio-tmp}"
 export VIDEO_CACHE_DIR="${VIDEO_CACHE_DIR:-$D/video-cache}"
 export MOTION_CACHE_DIR="${MOTION_CACHE_DIR:-$D/motion-cache}"
+export PFP_DIR="${PFP_DIR:-$D/pfp-cache}"
+export MOTION_URLS_FILE="${MOTION_URLS_FILE:-$D/motion-urls.json}"
+export VIDEO_STILL_FILE="${VIDEO_STILL_FILE:-$D/video-still.json}"
 
-# the profile picture cache has a fixed path inside the app folder: link it into the volume
-[ -e /app/pfp-cache ] || ln -s "$D/pfp-cache" /app/pfp-cache 2>/dev/null || true
 
 exec "$@"
