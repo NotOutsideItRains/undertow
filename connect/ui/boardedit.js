@@ -282,11 +282,12 @@ async function load() {
   try {
     const r = await api("board"), st = await api("state");
     board = r.board; haSet = r.ha_token_set; sel = sel && allWidgets().some((w) => w.id === sel) ? sel : null; cur = Math.min(cur, board.scenes.length - 1); loaded = true;
-    $("bIdle").selected = st.tv.idle === "board";
+    $("bIdle").selected = st.tv.idle === "board"; $("bAlways").selected = !!st.tv.board_always;
     draw(); scenesUi(); weatherUi();
   } catch (e) { toast(e.message); }
 }
 $("bIdle").addEventListener("change", async (e) => { try { await api("settings", { tv: { idle: e.target.selected ? "board" : "clock" } }); toast(e.target.selected ? "The board shows when nothing is playing." : "The board is off."); } catch (er) { toast(er.message); } });
+$("bAlways").addEventListener("change", async (e) => { try { await api("settings", { tv: { board_always: e.target.selected } }); toast(e.target.selected ? "The TV page shows the board, even while music plays." : "The cover shows while music plays."); } catch (er) { toast(er.message); } });
 const ps = $("bPresets"); for (const name of Object.keys(PRESETS)) { const b = document.createElement("md-button"); b.color = "tonal"; b.textContent = name; b.addEventListener("click", () => { scene().widgets = PRESETS[name](); sel = null; draw(); save(); }); ps.append(b); }
 $("bAdd").addEventListener("click", () => {
   const type = $("bType").value; if (scene().widgets.length >= 12) return toast("That is enough widgets for one screen.");

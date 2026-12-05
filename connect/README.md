@@ -58,7 +58,7 @@ TV page:       http://192.168.1.50:8765/tv?key=...
 
 ## 4b. The idle board: weather and more on the TV page
 
-By default the TV page shows a clock when nothing is playing. Turn on the **Board** tab's switch (or pick "Show the board" under **TV**, "When nothing is playing") and it shows widgets instead. When music starts the cover takes over, and the board comes back when it stops.
+By default the TV page shows a clock when nothing is playing. Turn on the **Board** tab's switch (or pick "Show the board" under **TV**, "When nothing is playing") and it shows widgets instead. When music starts the cover takes over, and the board comes back when it stops. If you would rather never see the cover, turn on **Show the board even while music plays**: the board stays on screen all the time (add the "Recently played" widget if you still want to see what was playing).
 
 - **Layout:** pick a preset (clock and weather, big clock, weather first, dashboard) and change it however you like: drag a widget to move it, drag its corner to resize it, click it to change its options, add or remove widgets. The screen is a grid of 12 by 8 cells.
 - **Widgets:** clock (with date, seconds, 24-hour), text, weather, a 5-day forecast, news headlines, podcasts, a photo slideshow, sun and moon, Pi status, a countdown, Home Assistant tiles and recently played songs.
