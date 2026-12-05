@@ -6,8 +6,10 @@
 <title>Now playing</title>
 <link rel="stylesheet" href="/ui/tv.css">
 <link rel="stylesheet" href="/ui/board.css">
+<link rel="stylesheet" href="/ui/toast.css">
 </head>
-<body>
+<body class="tvpage">
+<div class="wall" id="wallA"></div><div class="wall" id="wallB"></div><div id="wallShade"></div>
 <canvas id="bg" width="96" height="54"></canvas><div id="shade"></div>
 <div id="title"></div><div id="clock"></div>
 <div id="stage">
@@ -21,6 +23,8 @@
 <div id="board" hidden></div>
 <div id="problem" hidden></div>
 <div id="off"></div>
+<script src="/ui/toast.js"></script>
+<script src="/ui/palette.js"></script>
 <script src="/ui/board.js"></script>
 <script src="/ui/tv.js"></script>
 </body>

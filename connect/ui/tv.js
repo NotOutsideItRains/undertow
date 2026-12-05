@@ -9,22 +9,55 @@
     try {
       const r = await fetch("/api/display", { headers: key ? { "X-UC-Display": key } : {}, credentials: "same-origin", cache: "no-store" });
       if (!r.ok) throw new Error(r.status === 401 ? "This address needs its key." : "Cannot reach the receiver.");
-      d = await r.json(); lastAt = performance.now(); failed = 0; $("problem").hidden = true;
+      d = await r.json(); if (window.UCToast) window.UCToast.build(d.build, { tv: true }); lastAt = performance.now(); failed = 0; $("problem").hidden = true;
     } catch (e) { failed++; if (failed > 2) { $("problem").hidden = false; $("problem").textContent = e.message; } }
     draw();
+  }
+  // ---- the background: a colour, a wallpaper, or colours taken from the cover or the wallpaper
+  const q = key ? "?key=" + encodeURIComponent(key) : "";
+  let wallNow = "", layer = 0, pal = { src: "", p: null }, palTry = 0;
+  function setWall(id) {
+    if (id === wallNow) return;
+    wallNow = id;
+    const a = $(layer ? "wallB" : "wallA"), b = $(layer ? "wallA" : "wallB"); layer = 1 - layer;
+    if (id) { a.style.backgroundImage = "url(/api/wallpaper/" + id + q + ")"; a.classList.add("on"); } else a.classList.remove("on");
+    b.classList.remove("on");
+  }
+  function scene(t, n, board) {
+    const root = document.documentElement, sb = board && window.UCBoard ? window.UCBoard.bg() : null, playing = n.has_track;
+    const wall = sb && sb.wall ? sb.wall : board || !playing ? (t.wall_idle || "") : (t.wall_cover || "");
+    setWall(wall);
+    $("wallShade").style.opacity = wall ? t.wall_dim / 100 : 0;
+    $("shade").style.opacity = wall ? 0 : 1;
+    // colours: dynamic ones (from the cover, else the wallpaper) win over the chosen colour, and a scene's own colour wins over the board's
+    const color = sb && sb.color ? sb.color : t.bg;
+    let src = "", url = "";
+    if (t.dynamic && !(sb && sb.color)) {
+      if (playing && !board && n.cover) { src = t.theme + "cover:" + n.cover; url = "/api/cover" + (q ? q + "&" : "?") + "c=" + encodeURIComponent(n.cover); }
+      else if (wall) { src = t.theme + "wall:" + wall; url = "/api/wallpaper/" + wall + q; }
+    }
+    if (src && pal.src !== src) { pal = { src, p: null }; palTry = 0; load(src, url, t.theme); }
+    const p = src && pal.src === src ? pal.p : null;
+    root.style.setProperty("--accent", p ? p.accent : t.accent);
+    for (const [k, v] of [["--bg", p ? p.bg : color], ["--fg", p && p.fg], ["--dim", p && p.dim], ["--glass", p && p.glass]]) v ? root.style.setProperty(k, v) : root.style.removeProperty(k);
+  }
+  function load(src, url, theme) {
+    const img = new Image();
+    img.onload = () => { if (pal.src === src && window.UCPalette) pal.p = window.UCPalette.fromImage(img, theme === "light" ? "light" : "dark"); };
+    img.src = url;
   }
   function draw() {
     if (!d) return;
     const t = d.tv, n = d.now, root = document.documentElement;
     root.dataset.theme = t.theme === "light" ? "light" : "dark";
     root.dataset.layout = t.layout;
-    root.style.setProperty("--accent", t.accent);
     $("title").textContent = t.name || "";
     const playing = n.has_track;
-    $("clock").hidden = !t.clock || !playing;
+    const board = (t.board_always || (!playing && t.idle === "board")) && d.board && window.UCBoard;
+    scene(t, n, board);
+    $("clock").hidden = !t.clock || !playing || !!board;
     $("clock").textContent = clock();
-    const board = !playing && t.idle === "board" && d.board && window.UCBoard;
-    $("now").hidden = !playing; $("idle").hidden = playing || !!board; $("board").hidden = !board;
+    $("now").hidden = !playing || !!board; $("idle").hidden = playing || !!board; $("board").hidden = !board;
     if (board) window.UCBoard.update($("board"), d);
     $("off").style.display = !playing && t.idle === "blank" ? "block" : "none";
     if (!playing) {
@@ -41,7 +74,7 @@
       $("pos").textContent = time(p); $("dur").textContent = n.dur ? time(n.dur) : "";
       document.title = (n.playing ? "" : "Paused: ") + (n.title || "Now playing") + (n.artist ? " - " + n.artist : "");
     }
-    const bg = $("bg"), show = t.blur && playing && n.cover;
+    const bg = $("bg"), show = t.blur && playing && n.cover && !board && !wallNow;
     bg.style.opacity = show ? ".55" : "0";
     if (show && bg.dataset.u !== n.cover) { bg.dataset.u = n.cover; paintBg(n.cover); }
   }

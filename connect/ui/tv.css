@@ -2,9 +2,13 @@
 :root[data-theme=light]{--bg:#f6f7fb;--fg:#12141a;--dim:#4d5363;--glass:rgba(246,247,251,.6)}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;cursor:none}
-body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{background:var(--bg);transition:background-color .9s;color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 /* The blurred cover is a tiny picture (96x54, blurred when it is drawn) that the browser scales up: a big blur filter over the whole screen is too much for a small computer, which then paints only part of it. */
 #bg{position:fixed;inset:0;width:100%;height:100%;opacity:0;transition:opacity .6s}
+/* wallpapers: two layers that cross-fade, and a dark layer over them whose strength is the person's "dim" setting */
+.wall{position:fixed;inset:0;background:center/cover no-repeat;opacity:0;transition:opacity .9s}
+.wall.on{opacity:1}
+#wallShade{position:fixed;inset:0;background:#000;opacity:0;transition:opacity .6s}
 #shade{position:fixed;inset:0;background:var(--glass)}
 #stage{position:relative;height:100%;display:grid;place-items:center;padding:5vmin}
 .now{display:grid;gap:4vmin;align-items:center;justify-items:center;text-align:center;width:100%;max-width:1600px}
