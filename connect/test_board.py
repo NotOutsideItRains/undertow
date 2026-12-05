@@ -458,5 +458,146 @@ class WebFeedTests(WebBoardTests):
         self.assertEqual(self.req("POST", "/api/podcast/search", {"q": "show"}, key="display")[0], 401)
 
 
+class PhotoTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="boardtest-")
+        self.root = os.path.join(self.dir, "stick")
+        self.out = os.path.join(self.dir, "elsewhere")
+        for d in (self.root + "/trip/day1", self.root + "/.hidden", self.root + "/a/b/c/d", self.out):
+            os.makedirs(d)
+        w = lambda path, data=b"x": open(path, "wb").write(data)
+        w(self.root + "/one.jpg"); w(self.root + "/Two.PNG"); w(self.root + "/notes.txt"); w(self.root + "/trip/day1/p.webp"); w(self.root + "/.hidden/h.jpg")
+        w(self.root + "/a/b/c/d/deep.jpg"); w(self.root + "/empty.jpg", b"")
+        w(self.out + "/secret.jpg", b"TOPSECRET")
+        os.symlink(self.out + "/secret.jpg", self.root + "/link.jpg")
+        os.symlink(self.out, self.root + "/linkdir")
+        os.environ["UC_PHOTO_ROOTS"] = self.root
+        self.a = load_agent(self.dir)
+
+    def tearDown(self):
+        os.environ.pop("UC_PHOTO_ROOTS", None)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_only_inside_the_allowed_places(self):
+        self.assertEqual(self.a.photo_dir(self.root), os.path.realpath(self.root))
+        self.assertTrue(self.a.photo_dir(self.root + "/trip"))
+        for bad in (self.out, "/etc", "/", self.root + "/../elsewhere", self.root + "/linkdir", "relative/path", "", None, 5, self.root + "\x00", self.root + "/nope"):
+            self.assertIsNone(self.a.photo_dir(bad), bad)
+
+    def test_scan(self):
+        names = self.a.scan_photos(self.root)
+        self.assertEqual(sorted(names), ["Two.PNG", "one.jpg", "trip/day1/p.webp"])  # no text, hidden, empty, linked or too deep files
+        big = self.root + "/big.jpg"
+        with open(big, "wb") as f:
+            f.truncate(self.a.PHOTO_MAX_BYTES + 1)
+        self.assertNotIn("big.jpg", self.a.scan_photos(self.root))
+
+    def test_serving_only_listed_names(self):
+        ph = self.a.Photos()
+        self.assertEqual(ph.file(self.root, "one.jpg"), (b"x", "image/jpeg"))
+        self.assertEqual(ph.file(self.root, "trip/day1/p.webp")[1], "image/webp")
+        for bad in ("link.jpg", "../elsewhere/secret.jpg", "/etc/passwd", "notes.txt", "linkdir/secret.jpg", "nope.jpg", "", "one.jpg/../../x"):
+            self.assertIsNone(ph.file(self.root, bad), bad)
+        self.assertIsNone(ph.file(self.out, "secret.jpg"))  # a folder outside the allowed places
+        v = ph.get(self.root)
+        self.assertEqual(len(v["rev"]), 8)
+        self.assertEqual(v["error"], "")
+
+    def test_missing_folder_messages(self):
+        ph = self.a.Photos()
+        self.assertIn("No folder", ph.get("")["error"])
+        self.assertIn("not there", ph.get(self.root + "/gone")["error"])
+        os.makedirs(self.root + "/emptydir")
+        self.assertIn("No pictures", ph.get(self.root + "/emptydir")["error"])
+
+    def test_new_pictures_show_up_after_a_minute(self):
+        ph = self.a.Photos()
+        before = ph.get(self.root)["rev"]
+        open(self.root + "/new.gif", "wb").write(b"g")
+        self.assertEqual(ph.get(self.root)["rev"], before)  # cached
+        for c in ph.cache.values():
+            c["at"] -= 61
+        self.assertNotEqual(ph.get(self.root)["rev"], before)
+
+    def test_browse(self):
+        b = self.a.browse_folder(self.root)
+        self.assertEqual(b["dirs"], ["a", "trip"])  # no hidden folders, and a link to a folder is not a folder to open
+        self.assertEqual(b["images"], 4)  # the count is of picture names here; the slideshow only uses the ones scan_photos accepts
+        self.assertIsNone(b["parent"])  # the allowed place itself has no way up
+        self.assertEqual(self.a.browse_folder(self.root + "/trip")["parent"], os.path.realpath(self.root))
+        with self.assertRaises(ValueError):
+            self.a.browse_folder("/etc")
+
+    def test_places(self):
+        mounts = os.path.join(self.dir, "mounts")
+        os.makedirs(self.dir + "/mnt/MY STICK")
+        open(mounts, "w").write("/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 %s vfat rw 0 0\n/dev/sdc1 /media/pi/CARD vfat rw 0 0\ntmpfs /run tmpfs rw 0 0\n" % (self.dir + "/mnt/MY\\040STICK").replace(" ", "\\040"))
+        names = [p["name"] for p in self.a.photo_places(mounts)]
+        self.assertIn("Home folder", names)
+        self.assertNotIn("CARD", names)  # not mounted here in this test machine
+        self.assertEqual([p for p in self.a.photo_places(os.path.join(self.dir, "none")) if p["kind"] == "usb"], [])
+
+    def test_clean_photos(self):
+        c = lambda o: self.a.clean_board({"widgets": [{"type": "photos", "opt": o}]}, self.a.BOARD_DEFAULTS)["widgets"][0]["opt"]
+        self.assertEqual(c({}), {"folder": "", "interval": 15, "fit": "cover", "shuffle": True})
+        self.assertEqual(c({"folder": "/media/pi/x", "interval": 1, "fit": "contain", "shuffle": False}), {"folder": "/media/pi/x", "interval": 3, "fit": "contain", "shuffle": False})
+        self.assertEqual(c({"folder": "relative", "interval": 9999, "fit": "evil"}), {"folder": "", "interval": 300, "fit": "cover", "shuffle": True})
+
+
+class WebPhotoTests(WebBoardTests):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="photoroot-")
+        open(self.root + "/a.jpg", "wb").write(b"JPEGDATA")
+        open(self.root + "/b.png", "wb").write(b"PNGDATA")
+        os.environ["UC_PHOTO_ROOTS"] = self.root
+        super().setUp()
+        self.req("POST", "/api/board", {"board": {"widgets": [{"id": "ph1", "type": "photos", "w": 12, "h": 8, "opt": {"folder": self.root}}]}})
+
+    def tearDown(self):
+        os.environ.pop("UC_PHOTO_ROOTS", None)
+        shutil.rmtree(self.root, ignore_errors=True)
+        super().tearDown()
+
+    def raw(self, path, key="display"):
+        h = {"X-UC-Display": self.web.settings["display"]} if key == "display" else {"Cookie": "uc_key=" + self.web.settings["access"]} if key == "access" else {}
+        c = http.client.HTTPConnection("127.0.0.1", self.web.port, timeout=5)
+        c.request("GET", path, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, r.getheader("Content-Type"), r.getheader("Cache-Control"), data
+
+    def test_list_and_files(self):
+        st, ct, _, data = self.raw("/api/photolist?w=ph1")
+        self.assertEqual((st, sorted(json.loads(data)["names"])), (200, ["a.jpg", "b.png"]))
+        st, ct, cc, data = self.raw("/api/photo?w=ph1&f=a.jpg")
+        self.assertEqual((st, ct, data), (200, "image/jpeg", b"JPEGDATA"))
+        self.assertIn("max-age", cc)
+        self.assertEqual(self.raw("/api/photo?w=ph1&f=b.png", key="access")[:2], (200, "image/png"))
+
+    def test_locked_and_unknown(self):
+        self.assertEqual(self.raw("/api/photolist?w=ph1", key=None)[0], 401)
+        self.assertEqual(self.raw("/api/photo?w=ph1&f=a.jpg", key=None)[0], 401)
+        self.assertEqual(self.raw("/api/photo?w=nope&f=a.jpg")[0], 404)
+        for f in ("../x", "/etc/passwd", "zzz.jpg", ""):
+            self.assertEqual(self.raw("/api/photo?w=ph1&f=" + f)[0], 404)
+        self.assertEqual(self.raw("/api/photo?f=a.jpg")[0], 404)
+
+    def test_display_reports_the_photos(self):
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        d = self.req("GET", "/api/display", key="display")[1]
+        self.assertEqual(d["photos"]["ph1"]["count"], 2)
+        self.assertEqual(d["photos"]["ph1"]["error"], "")
+        self.assertNotIn(self.root, json.dumps(d))  # the page never learns where the folder is
+
+    def test_folder_browser_is_owner_only_and_confined(self):
+        st, d = self.req("POST", "/api/folders", {"path": self.root})
+        self.assertEqual((st, d["images"]), (200, 2))
+        self.assertTrue(d["places"])
+        self.assertEqual(self.req("POST", "/api/folders", {"path": "/etc"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/folders", {}, key="display")[0], 401)
+        self.assertEqual(self.req("POST", "/api/folders", {})[0], 200)
+
+
 if __name__ == "__main__":
     unittest.main()

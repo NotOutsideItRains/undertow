@@ -2,8 +2,8 @@
 import { api, toast, $ } from "/ui/app.js";
 
 const COLS = 12, ROWS = 8;
-const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts" };
-const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2], news: [3, 2], podcasts: [3, 2] };
+const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts", photos: "Photos" };
+const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2], news: [3, 2], podcasts: [3, 2], photos: [2, 2] };
 const W = (type, x, y, w, h, opt = {}) => ({ id: "w" + Math.random().toString(36).slice(2, 8), type, x, y, w, h, opt });
 const CLOCK = { seconds: false, h24: false, date: true };
 const PRESETS = {
@@ -11,6 +11,7 @@ const PRESETS = {
   "Big clock": () => [W("clock", 0, 0, 12, 8, CLOCK)],
   "Weather first": () => [W("weather", 0, 0, 5, 8), W("forecast", 5, 0, 7, 8, { days: 5 })],
   "Dashboard": () => [W("clock", 0, 0, 6, 4, CLOCK), W("weather", 6, 0, 6, 4), W("forecast", 0, 4, 8, 4, { days: 5 }), W("text", 8, 4, 4, 4, { text: "Welcome home", size: 2 })],
+  "Photo frame": () => [W("photos", 0, 0, 12, 8, { folder: "", interval: 15, fit: "cover", shuffle: true }), W("clock", 9, 6, 3, 2, { seconds: false, h24: false, date: false })],
   "News and weather": () => [W("clock", 0, 0, 5, 3, CLOCK), W("weather", 0, 3, 5, 5), W("news", 5, 0, 7, 8, { feeds: [GNEWS.top()], count: 6 })],
 };
 const REGIONS = { "United States": ["en-US", "US", "US:en"], "United Kingdom": ["en-GB", "GB", "GB:en"], "Germany": ["de", "DE", "DE:de"], "France": ["fr", "FR", "FR:fr"], "Canada": ["en-CA", "CA", "CA:en"], "Australia": ["en-AU", "AU", "AU:en"], "India": ["en-IN", "IN", "IN:en"], "Spain": ["es", "ES", "ES:es"], "Italy": ["it", "IT", "IT:it"], "Netherlands": ["nl", "NL", "NL:nl"], "Brazil": ["pt-BR", "BR", "BR:pt-419"], "Japan": ["ja", "JP", "JP:ja"] };
@@ -36,6 +37,7 @@ function save(extra = {}) {
 function summary(w) {
   if (w.type === "clock") return (w.opt.h24 ? "13:45" : "1:45 PM") + (w.opt.date ? "\nMonday" : "");
   if (w.type === "text") return w.opt.text || "(empty)";
+  if (w.type === "photos") return w.opt.folder ? w.opt.folder.split("/").pop() || w.opt.folder : "no folder yet";
   if (w.type === "news" || w.type === "podcasts") return (w.opt.feeds || []).length + (w.type === "news" ? " source(s)" : " podcast(s)");
   return NAMES[w.type];
 }
@@ -85,6 +87,7 @@ function options() {
     z.value = String(w.opt.days || 5); z.addEventListener("change", () => { w.opt.days = +z.value; save(); }); box.append(z);
   }
   if (w.type === "news" || w.type === "podcasts") feedsUi(box, w);
+  if (w.type === "photos") photosUi(box, w);
   if (w.type === "weather" || w.type === "forecast") box.append(el("p", "sub small", "Choose the place below, in Weather."));
   const del = document.createElement("md-button"); del.color = "text"; del.textContent = "Remove this widget";
   del.addEventListener("click", () => { board.widgets = board.widgets.filter((x) => x !== w); sel = null; draw(); save(); });
@@ -145,6 +148,47 @@ function feedsUi(box, w) {
   }
 }
 
+// ---- photos: choose a folder on the receiver (a USB stick, a phone that shows up as a folder, or any folder)
+let browsing = null; // { id, data } while the folder chooser is open
+function photosUi(box, w) {
+  const sel2 = (label, map, value, fn) => { const s = opts(label, map, value); s.addEventListener("change", () => fn(s.value)); return s; };
+  box.append(mk("p", { className: "sub", textContent: w.opt.folder ? "Folder: " + w.opt.folder : "No folder chosen yet." }));
+  const choose = mk("md-button", { color: "tonal", textContent: w.opt.folder ? "Change folder" : "Choose a folder" });
+  choose.addEventListener("click", () => { browsing = { id: w.id, data: null }; folderLoad(w, w.opt.folder || ""); });
+  box.append(choose);
+  if (browsing && browsing.id === w.id && browsing.data) folderPanel(box, w);
+  box.append(
+    sel2("Change picture every", { 5: "5 seconds", 10: "10 seconds", 15: "15 seconds", 30: "30 seconds", 60: "1 minute", 120: "2 minutes" }, String(w.opt.interval || 15), (v) => { w.opt.interval = +v; save(); }),
+    sel2("How pictures fit", { cover: "Fill the space (crops the edges)", contain: "Show the whole picture" }, w.opt.fit || "cover", (v) => { w.opt.fit = v; save(); }),
+  );
+  const r = mk("label", { className: "row spread", textContent: "Random order" }), sw = mk("md-switch"); sw.selected = w.opt.shuffle !== false; sw.addEventListener("change", () => { w.opt.shuffle = sw.selected; save(); }); r.append(sw); box.append(r);
+  box.append(mk("p", { className: "sub small", textContent: "JPEG, PNG, GIF and WebP pictures, up to 15 MB each, in the folder and three levels of folders below it. The list is looked at again every minute, so a USB stick plugged in later shows up. An Android phone (set to file transfer) or an iPhone only appears here if the computer's desktop has mounted it as a folder; a USB stick is the easy way." }));
+}
+async function folderLoad(w, path) {
+  try { browsing.data = await api("folders", path ? { path } : {}); } catch (e) { toast(e.message); try { browsing.data = await api("folders", {}); } catch { browsing = null; } }
+  options();
+}
+function folderPanel(box, w) {
+  const d = browsing.data, panel = mk("div", { className: "folderbox" });
+  panel.append(mk("h3", { textContent: "Where is it?" }));
+  const places = mk("md-list");
+  for (const p of d.places) { const li = mk("md-list-item", { type: "button" }), a = mk("div", { textContent: p.name }), b = mk("div", { textContent: (p.kind === "usb" ? "USB stick or card" : p.kind === "phone" ? "Phone" : "Folder") + " · " + p.path }); a.slot = "headline"; b.slot = "supporting-text"; li.append(a, b); li.addEventListener("click", () => folderLoad(w, p.path)); places.append(li); }
+  panel.append(places);
+  if (d.path) {
+    panel.append(mk("h3", { textContent: d.path }), mk("p", { className: "sub", textContent: d.images + " picture(s) directly in this folder" }));
+    const row = mk("div", { className: "actions" }), use = mk("md-button", { color: "filled", textContent: "Use this folder" }), close = mk("md-button", { color: "text", textContent: "Close" });
+    use.addEventListener("click", () => { w.opt.folder = d.path; browsing = null; draw(); save(); });
+    close.addEventListener("click", () => { browsing = null; options(); });
+    row.append(use, close);
+    if (d.parent) { const up = mk("md-button", { color: "tonal", textContent: "Up" }); up.addEventListener("click", () => folderLoad(w, d.parent)); row.prepend(up); }
+    panel.append(row);
+    const l = mk("md-list");
+    for (const n of d.dirs) { const li = mk("md-list-item", { type: "button" }), a = mk("div", { textContent: n }); a.slot = "headline"; li.append(a); li.addEventListener("click", () => folderLoad(w, d.path + "/" + n)); l.append(li); }
+    panel.append(l);
+  }
+  box.append(panel);
+}
+
 // ---- weather
 let hits = [], pick = null;
 function weatherUi() {
@@ -196,7 +240,7 @@ $("bIdle").addEventListener("change", async (e) => { try { await api("settings",
 const ps = $("bPresets"); for (const name of Object.keys(PRESETS)) { const b = document.createElement("md-button"); b.color = "tonal"; b.textContent = name; b.addEventListener("click", () => { board.widgets = PRESETS[name](); sel = null; draw(); save(); }); ps.append(b); }
 $("bAdd").addEventListener("click", () => {
   const type = $("bType").value; if (board.widgets.length >= 12) return toast("That is enough widgets for one screen.");
-  const [w, h] = type === "clock" ? [4, 3] : type === "forecast" || type === "news" || type === "podcasts" ? [4, 4] : [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, type === "clock" ? { ...CLOCK } : type === "text" ? { text: "Hello", size: 2 } : type === "forecast" ? { days: 5 } : type === "news" ? { feeds: [GNEWS.top()], count: 5 } : type === "podcasts" ? { feeds: [], count: 2 } : {});
+  const [w, h] = type === "clock" ? [4, 3] : type === "forecast" || type === "news" || type === "podcasts" || type === "photos" ? [4, 4] : [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, type === "clock" ? { ...CLOCK } : type === "text" ? { text: "Hello", size: 2 } : type === "forecast" ? { days: 5 } : type === "news" ? { feeds: [GNEWS.top()], count: 5 } : type === "podcasts" ? { feeds: [], count: 2 } : type === "photos" ? { folder: "", interval: 15, fit: "cover", shuffle: true } : {});
   board.widgets.push(nw); sel = nw.id; draw(); save();
 });
 $("wSource").addEventListener("change", () => { board.weather.source = $("wSource").value; weatherUi(); save(); });

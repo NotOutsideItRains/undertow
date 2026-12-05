@@ -1800,7 +1800,7 @@ def clean_tv(d, base):
 # ---------------------------------------------------------------------------------------------------------------- the idle board (widgets on the TV page)
 # The Pi fetches everything the widgets show; the TV page only ever talks to this receiver. Addresses come from the owner (control page, key needed).
 BOARD_COLS, BOARD_ROWS = 12, 8
-WIDGET_TYPES = ("clock", "text", "weather", "forecast", "news", "podcasts")
+WIDGET_TYPES = ("clock", "text", "weather", "forecast", "news", "podcasts", "photos")
 BOARD_DEFAULTS = {
     "widgets": [
         {"id": "w1", "type": "clock", "x": 0, "y": 0, "w": 7, "h": 8, "opt": {"seconds": False, "h24": False, "date": True}},
@@ -1851,6 +1851,10 @@ def clean_board(d, base):
                 opt = {"text": re.sub(r"[\x00-\x1f<>]", "", str(o.get("text", "")))[:200], "size": clean_int(o.get("size"), 1, 3, 2)}
             elif w["type"] == "forecast":
                 opt = {"days": clean_int(o.get("days"), 2, 5, 5)}
+            elif w["type"] == "photos":
+                f = o.get("folder")
+                opt = {"folder": f if isinstance(f, str) and f.startswith("/") and "\x00" not in f and len(f) <= 300 else "", "interval": clean_int(o.get("interval"), 3, 300, 15),
+                       "fit": "contain" if o.get("fit") == "contain" else "cover", "shuffle": o.get("shuffle") is not False}
             elif w["type"] in ("news", "podcasts"):
                 fs = []
                 for u in (o.get("feeds") if isinstance(o.get("feeds"), list) else [])[:20]:
@@ -2135,6 +2139,146 @@ def podcast_search(q):
     return out
 
 
+# ---- photos (a folder on this computer: a USB stick, a phone that shows up as a folder, or any folder)
+IMG_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
+PHOTO_MAX_BYTES, PHOTO_MAX_FILES, PHOTO_DEPTH = 15_000_000, 2000, 3
+
+
+def photo_roots():
+    """The only places photo folders may be: the home folder and where USB sticks, phones and shares appear. UC_PHOTO_ROOTS (colon separated) replaces the list."""
+    env = os.environ.get("UC_PHOTO_ROOTS")
+    cand = env.split(":") if env else [os.path.expanduser("~"), "/media", "/run/media", "/mnt", "/srv", f"/run/user/{os.getuid()}/gvfs"]
+    return [r for r in (os.path.realpath(c) for c in cand if c) if os.path.isdir(r) and r != os.sep]
+
+
+def photo_dir(path):
+    """The real path of a folder if it is inside an allowed place, else None."""
+    if not isinstance(path, str) or not path.startswith("/") or "\x00" in path or len(path) > 300:
+        return None
+    try:
+        rp = os.path.realpath(path)
+    except (OSError, ValueError):
+        return None
+    return rp if os.path.isdir(rp) and any(rp == r or rp.startswith(r + os.sep) for r in photo_roots()) else None
+
+
+def photo_places(mounts="/proc/mounts"):
+    """Where photos usually are: home folders with pictures, mounted USB sticks and cards, and phones the desktop has mounted."""
+    out, home = [], os.path.expanduser("~")
+    for sub in ("Pictures", "Photos"):
+        if os.path.isdir(os.path.join(home, sub)):
+            out.append({"name": sub, "path": os.path.join(home, sub), "kind": "folder"})
+    out.append({"name": "Home folder", "path": home, "kind": "folder"})
+    try:
+        with open(mounts) as f:
+            for line in f:
+                p = line.split()
+                if len(p) > 1:
+                    mp = p[1].replace("\\040", " ")
+                    if mp.startswith(("/media/", "/run/media/", "/mnt/")) and mp.count("/") >= 2 and os.path.isdir(mp):
+                        out.append({"name": os.path.basename(mp), "path": mp, "kind": "usb"})
+    except OSError:
+        pass
+    try:
+        g = f"/run/user/{os.getuid()}/gvfs"
+        for n in sorted(os.listdir(g)):
+            out.append({"name": n.split(":")[0] + " " + n.split("=")[-1][:30], "path": os.path.join(g, n), "kind": "phone"})
+    except OSError:
+        pass
+    seen, uniq = set(), []
+    for p in out:
+        if p["path"] not in seen:
+            seen.add(p["path"])
+            uniq.append(p)
+    return uniq
+
+
+def browse_folder(path):
+    rp = photo_dir(path)
+    if not rp:
+        raise ValueError("That folder is not available here.")
+    dirs, imgs = [], 0
+    try:
+        for e in sorted(os.scandir(rp), key=lambda e: e.name.lower()):
+            if e.name.startswith("."):
+                continue
+            if e.is_dir(follow_symlinks=False) and len(dirs) < 200:
+                dirs.append(e.name)
+            elif os.path.splitext(e.name)[1].lower() in IMG_TYPES:
+                imgs += 1
+    except OSError as e:
+        raise ValueError("Could not open that folder: " + (e.strerror or "error"))
+    parent = os.path.dirname(rp)
+    return {"path": rp, "parent": parent if photo_dir(parent) else None, "dirs": dirs, "images": imgs}
+
+
+def scan_photos(root):
+    """Picture files below a folder (not following links), as relative paths, at most PHOTO_MAX_FILES, three levels deep."""
+    out = []
+
+    def walk(d, depth):
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name.lower())
+        except OSError:
+            return
+        for e in entries:
+            if len(out) >= PHOTO_MAX_FILES:
+                return
+            if e.name.startswith("."):
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if depth < PHOTO_DEPTH:
+                        walk(e.path, depth + 1)
+                elif e.is_file(follow_symlinks=False) and os.path.splitext(e.name)[1].lower() in IMG_TYPES and 0 < e.stat().st_size <= PHOTO_MAX_BYTES:
+                    out.append(os.path.relpath(e.path, root).replace(os.sep, "/"))
+            except OSError:
+                continue
+
+    walk(root, 1)
+    return out
+
+
+class Photos:
+    """The picture list of each folder in use (looked at again every minute, so a stick plugged in later shows up)."""
+    TTL = 60
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache = {}
+
+    def get(self, folder):
+        rp = photo_dir(folder)
+        if not rp:
+            return {"root": None, "names": [], "rev": "", "error": "The folder is not there (is the USB stick plugged in?)." if folder else "No folder chosen yet."}
+        with self.lock:
+            c = self.cache.get(rp)
+            if c and time.time() - c["at"] < self.TTL:
+                return c["v"]
+        names = scan_photos(rp)
+        v = {"root": rp, "names": names, "rev": hashlib.md5("\n".join(names).encode()).hexdigest()[:8], "error": "" if names else "No pictures in that folder."}
+        with self.lock:
+            self.cache = {k: x for k, x in self.cache.items() if time.time() - x["at"] < 600}
+            self.cache[rp] = {"at": time.time(), "v": v}
+        return v
+
+    def file(self, folder, name):
+        """The bytes and type of one listed picture, or None. The name must be in the list: a path is never built from what the page sends."""
+        v = self.get(folder)
+        if not v["root"] or name not in set(v["names"]):
+            return None
+        full = os.path.realpath(os.path.join(v["root"], *name.split("/")))
+        if not full.startswith(v["root"] + os.sep):
+            return None
+        try:
+            if os.path.getsize(full) > PHOTO_MAX_BYTES:
+                return None
+            with open(full, "rb") as f:
+                return f.read(PHOTO_MAX_BYTES + 1), IMG_TYPES[os.path.splitext(full)[1].lower()]
+        except (OSError, KeyError):
+            return None
+
+
 def load_web():
     try:
         with open(WEB_FILE) as f:
@@ -2221,6 +2365,7 @@ class Web:
         self.settings = load_web()
         self.weather = Weather()
         self.feeds = Feeds()
+        self.photos = Photos()
         self.bt = BtJob()
         self.fails = {}
         self.lock = threading.Lock()
@@ -2298,7 +2443,8 @@ class Web:
         h.send_response(code)
         h.send_header("Content-Type", ctype)
         h.send_header("Content-Length", str(len(body)))
-        h.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (extra or {}):
+            h.send_header("Cache-Control", "no-store")
         h.send_header("Connection", "close")  # one request per connection: a refused request's unread body can never be mistaken for the next one
         h.close_connection = True
         h.send_header("X-Content-Type-Options", "nosniff")
@@ -2357,6 +2503,21 @@ class Web:
                 self.fail(ip)
                 return self.reply(h, 401, {"error": "Key needed."})
             return self.reply(h, 200, self.display())
+        if method == "GET" and path in ("/api/photolist", "/api/photo"):
+            if not (is_owner or is_display):
+                self.fail(ip)
+                return self.reply(h, 401, {"error": "Key needed."})
+            wid = (qs.get("w") or [""])[0]
+            folder = next((w["opt"]["folder"] for w in st["board"]["widgets"] if w["id"] == wid and w["type"] == "photos"), None)
+            if folder is None:
+                return self.reply(h, 404, {"error": "Not found."})
+            if path == "/api/photolist":
+                v = self.photos.get(folder)
+                return self.reply(h, 200, {"names": v["names"], "rev": v["rev"]})
+            got = self.photos.file(folder, (qs.get("f") or [""])[0])
+            if not got:
+                return self.reply(h, 404, {"error": "Not found."})
+            return self.reply(h, 200, got[0], got[1], extra={"Cache-Control": "private, max-age=3600"})
         if not path.startswith("/api/"):
             return self.reply(h, 404, {"error": "Not found."})
 
@@ -2413,12 +2574,15 @@ class Web:
         out = {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
         if t["idle"] == "board" and not a["has_track"]:  # the board is only sent (and the weather only fetched) while it is on screen
             b = self.settings["board"]
-            out["board"] = {"widgets": b["widgets"]}
+            out["board"] = {"widgets": [{**w, "opt": {k: v for k, v in w["opt"].items() if k != "folder"}} for w in b["widgets"]]}  # the page never learns where a folder is
             if any(w["type"] in ("weather", "forecast") for w in b["widgets"]):
                 out["weather"] = self.weather.get(b["weather"], self.settings.get("ha_token", ""))
             urls = [u for w in b["widgets"] for u in w["opt"].get("feeds", [])]
             if urls:
                 out["feeds"] = self.feeds.get(list(dict.fromkeys(urls)))
+            ph = {w["id"]: self.photos.get(w["opt"]["folder"]) for w in b["widgets"] if w["type"] == "photos"}
+            if ph:
+                out["photos"] = {k: {"count": len(v["names"]), "rev": v["rev"], "error": v["error"]} for k, v in ph.items()}
         return out
 
     def api(self, method, path, body):
@@ -2471,6 +2635,11 @@ class Web:
                 return 200, {"results": geocode(body.get("q"))}
             except (ValueError, OSError) as e:
                 return 400, {"error": str(e) or "Could not look that up."}
+        if path == "/api/folders":
+            try:
+                return 200, {"places": photo_places(), **(browse_folder(body["path"]) if body.get("path") else {})}
+            except ValueError as e:
+                return 400, {"error": str(e)}
         if path == "/api/feed/test":
             u = body.get("url")
             if not isinstance(u, str) or urllib.parse.urlsplit(u.strip()).scheme not in ("http", "https") or len(u) > 400:

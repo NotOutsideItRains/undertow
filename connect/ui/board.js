@@ -92,6 +92,38 @@
     } };
   };
 
+  RENDER.photos = (w) => {
+    const key = new URLSearchParams(location.search).get("key") || "", root = el("div", "photow"), msg = el("div", "wmsg pmsg", "Looking for pictures…");
+    const imgs = [el("img", "ph"), el("img", "ph")]; imgs.forEach((i) => { i.alt = ""; i.referrerPolicy = "no-referrer"; i.style.objectFit = w.opt.fit === "contain" ? "contain" : "cover"; });
+    root.append(...imgs, msg);
+    let names = [], rev = null, order = [], idx = -1, front = 0, last = 0, busy = false;
+    const url = (n) => "/api/photo?w=" + encodeURIComponent(w.id) + "&f=" + encodeURIComponent(n) + (key ? "&key=" + encodeURIComponent(key) : "");
+    const every = (w.opt.interval || 15) * 1000;
+    function next() {
+      if (!order.length || busy) return; busy = true;
+      idx = (idx + 1) % order.length;
+      const back = imgs[1 - front];
+      back.onload = () => { back.classList.add("on"); imgs[front].classList.remove("on"); front = 1 - front; last = Date.now(); busy = false; msg.hidden = true; };
+      back.onerror = () => { last = Date.now() - every + 1500; busy = false; }; // a picture that will not load: try the next soon
+      back.src = url(order[idx]);
+    }
+    async function list() {
+      try {
+        const r = await fetch("/api/photolist?w=" + encodeURIComponent(w.id), { headers: key ? { "X-UC-Display": key } : {}, credentials: "same-origin", cache: "no-store" });
+        if (!r.ok) return; const j = await r.json(); names = j.names; rev = j.rev;
+        order = names.slice(); if (w.opt.shuffle !== false) for (let i = order.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [order[i], order[k]] = [order[k], order[i]]; }
+        idx = -1; last = 0;
+      } catch { /* try again at the next change */ }
+    }
+    return { root,
+      tick() { if (order.length && Date.now() - last >= every) next(); },
+      data(d) {
+        const info = d.photos && d.photos[w.id];
+        if (!info || info.error || !info.count) { msg.hidden = false; msg.textContent = info && info.error ? info.error : "Looking for pictures…"; imgs.forEach((i) => i.classList.remove("on")); names = []; order = []; rev = null; return; }
+        if (info.rev !== rev) { rev = info.rev; list(); }
+      } };
+  };
+
   let layoutKey = "", live = [];
   window.UCBoard = {
     update(root, d) {
