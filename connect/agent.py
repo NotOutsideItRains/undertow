@@ -54,8 +54,9 @@ COMMANDS_FILE = os.path.join(CONFIG_DIR, "commands.ini")
 WEB_FILE = os.path.join(CONFIG_DIR, "web.json")
 CACHE_DIR = os.path.join(CONFIG_DIR, "cache")  # songs downloaded ahead of a shared start
 UI_CACHE = os.path.join(CONFIG_DIR, "ui")
+WALL_DIR = os.path.join(CONFIG_DIR, "wallpapers")  # pictures uploaded for the TV page
 WEB_PORT = 8765
-UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "board.js", "board.css", "boardedit.js", "material.js")  # the web pages, served by your Undertow and cached here
+UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "board.js", "board.css", "boardedit.js", "material.js", "toast.js", "toast.css", "icons.js", "palette.js", "wallpapers.js")  # the web pages, served by your Undertow and cached here
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SINK_RE = re.compile(r"^[A-Za-z0-9_.:+\-]{1,200}$")
 
@@ -212,8 +213,15 @@ def read_commands():
     return {k: g(k) for k in ("play", "volume", "before", "after")}
 
 
+def is_termux():
+    """True inside Termux on Android (a phone used as a speaker)."""
+    return bool(os.environ.get("TERMUX_VERSION")) or "com.termux" in os.environ.get("PREFIX", "")
+
+
 def default_play():
     if shutil.which("mpv"):
+        if is_termux() and not (shutil.which("pactl") and sh(["pactl", "info"], 3)[0]):  # no PulseAudio server running: play straight through Android's audio
+            return 'mpv --ao=opensles --no-video --no-terminal --really-quiet --ytdl=no --start="$UC_POS" --volume="$UC_VOL" "$UC_URL"'
         return 'mpv --no-video --no-terminal --really-quiet --ytdl=no --start="$UC_POS" --volume="$UC_VOL" "$UC_URL"'
     if shutil.which("ffplay"):
         return 'ffplay -nodisp -autoexit -loglevel error -ss "$UC_POS" "$UC_URL"'
@@ -1773,7 +1781,9 @@ class DlnaControl:
 
 
 
-TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "board_always": False, "lyrics": False}
+TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "board_always": False, "lyrics": False,
+               "bg": "", "dynamic": False, "wall_idle": "", "wall_cover": "", "wall_dim": 35}
+WALL_ID = re.compile(r"^[0-9a-f]{12}$")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -1794,7 +1804,23 @@ def clean_tv(d, base):
             out[k] = d[k]
     if d.get("idle") in ("clock", "blank", "logo", "board"):
         out["idle"] = d["idle"]
+    if isinstance(d.get("bg"), str) and (d["bg"] == "" or HEX.match(d["bg"])):
+        out["bg"] = d["bg"]
+    if isinstance(d.get("dynamic"), bool):
+        out["dynamic"] = d["dynamic"]
+    for k in ("wall_idle", "wall_cover"):
+        if isinstance(d.get(k), str) and (d[k] == "" or WALL_ID.match(d[k])):
+            out[k] = d[k]
+    if "wall_dim" in d:
+        out["wall_dim"] = clean_int(d["wall_dim"], 0, 80, 35)
     return out
+
+
+def clean_bg(v):
+    """A scene's own background: a colour, a wallpaper, both, or neither (then the board's setting applies)."""
+    v = v if isinstance(v, dict) else {}
+    return {"color": v["color"] if isinstance(v.get("color"), str) and HEX.match(v["color"]) else "",
+            "wall": v["wall"] if isinstance(v.get("wall"), str) and WALL_ID.match(v["wall"]) else ""}
 
 
 # ---------------------------------------------------------------------------------------------------------------- the idle board (widgets on the TV page)
@@ -1903,7 +1929,7 @@ def clean_board(d, base):
             if sid in sids:
                 sid += secrets.token_hex(2)
             sids.add(sid)
-            scenes.append({"id": sid, "name": re.sub(r"[\x00-\x1f<>]", "", str(s.get("name", "")))[:30], "seconds": clean_int(s.get("seconds"), 5, 600, 30),
+            scenes.append({"id": sid, "name": re.sub(r"[\x00-\x1f<>]", "", str(s.get("name", "")))[:30], "seconds": clean_int(s.get("seconds"), 5, 600, 30), "bg": clean_bg(s.get("bg")),
                            "widgets": clean_widgets(s["widgets"] if isinstance(s.get("widgets"), list) else [], seen, used)})
         out["scenes"] = scenes or [{"id": "s1", "name": "", "seconds": 30, "widgets": []}]
     wc = d.get("weather")
@@ -2442,6 +2468,103 @@ class Recent:
         return list(self.items)[:n]
 
 
+# ---------------------------------------------------------------------------------------------------------------- wallpapers (pictures for the TV page, kept on this receiver)
+WALL_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+WALL_MAX_BYTES, WALL_MAX_COUNT = 8_000_000, 24
+
+
+def sniff_image(data):
+    """The picture type from its first bytes (never from the name or the header the browser sent). SVG is left out on purpose: it can carry scripts."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+class Wallpapers:
+    def __init__(self, folder=None):
+        self.dir = folder or WALL_DIR
+        self.lock = threading.Lock()
+
+    def list(self):
+        out = []
+        try:
+            names = sorted(os.listdir(self.dir), key=lambda n: os.path.getmtime(os.path.join(self.dir, n)))
+        except OSError:
+            return out
+        for n in names:
+            i, _, ext = n.partition(".")
+            if WALL_ID.match(i) and ext in WALL_TYPES:
+                out.append({"id": i, "size": os.path.getsize(os.path.join(self.dir, n))})
+        return out
+
+    def add(self, data):
+        ext = sniff_image(data[:16])
+        if not ext:
+            raise ValueError("Only JPEG, PNG and WebP pictures work.")
+        if len(data) > WALL_MAX_BYTES:
+            raise ValueError(f"That picture is too big (the limit is {WALL_MAX_BYTES // 1_000_000} MB). Shrink it to about 1920 pixels wide first.")
+        with self.lock:
+            if len(self.list()) >= WALL_MAX_COUNT:
+                raise ValueError(f"You can keep {WALL_MAX_COUNT} wallpapers. Delete one first.")
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            wid = secrets.token_hex(6)
+            path = os.path.join(self.dir, f"{wid}.{ext}")
+            fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(path + ".tmp", path)
+        return wid
+
+    def file(self, wid):
+        """(bytes, content type) of one wallpaper, or None."""
+        if not WALL_ID.match(str(wid)):
+            return None
+        for ext, ctype in WALL_TYPES.items():
+            try:
+                with open(os.path.join(self.dir, f"{wid}.{ext}"), "rb") as f:
+                    return f.read(), ctype
+            except OSError:
+                pass
+        return None
+
+    def delete(self, wid):
+        if not WALL_ID.match(str(wid)):
+            return False
+        gone = False
+        for ext in WALL_TYPES:
+            try:
+                os.remove(os.path.join(self.dir, f"{wid}.{ext}"))
+                gone = True
+            except OSError:
+                pass
+        return gone
+
+
+def ui_build():
+    """A short id of the page files this receiver serves. A page remembers the one it was loaded with and tells you to refresh when it changes."""
+    h = hashlib.sha1(VERSION.encode())
+    for name in UI_FILES:
+        p = find_ui(name)
+        if p:
+            try:
+                st = os.stat(p)
+                key = (p, st.st_mtime_ns, st.st_size)
+                if key not in UI_HASHES:
+                    with open(p, "rb") as f:
+                        UI_HASHES[key] = hashlib.sha1(f.read()).hexdigest()
+                h.update(name.encode() + UI_HASHES[key].encode())
+            except OSError:
+                pass
+    return h.hexdigest()[:10]
+
+
+UI_HASHES = {}
+
+
 def load_web():
     try:
         with open(WEB_FILE) as f:
@@ -2527,6 +2650,8 @@ class Web:
         self.ctx = ctx  # {"player", "cmds", "dev", "settings"}
         self.settings = load_web()
         self.weather = Weather()
+        self.walls = Wallpapers()
+        self.cover_cache = ("", b"", "")
         self.feeds = Feeds()
         self.photos = Photos()
         self.hastates = HaStates()
@@ -2678,6 +2803,22 @@ class Web:
                 self.fail(ip)
                 return self.reply(h, 401, {"error": "Key needed."})
             return self.reply(h, 200, self.display())
+        if method == "GET" and path.startswith("/api/wallpaper/"):
+            if not (is_owner or is_display):
+                self.fail(ip)
+                return self.reply(h, 401, {"error": "Key needed."})
+            got = self.walls.file(path[len("/api/wallpaper/"):])
+            if not got:
+                return self.reply(h, 404, {"error": "Not found."})
+            return self.reply(h, 200, got[0], got[1], extra={"Cache-Control": "private, max-age=31536000, immutable"})  # the name is random and never reused
+        if method == "GET" and path == "/api/cover":
+            if not (is_owner or is_display):
+                self.fail(ip)
+                return self.reply(h, 401, {"error": "Key needed."})
+            got = self.cover_picture()
+            if not got:
+                return self.reply(h, 404, {"error": "No cover."})
+            return self.reply(h, 200, got[0], got[1], extra={"Cache-Control": "private, max-age=600"})
         if method == "GET" and path in ("/api/photolist", "/api/photo"):
             if not (is_owner or is_display):
                 self.fail(ip)
@@ -2706,6 +2847,18 @@ class Web:
             origin = h.headers.get("Origin")
             if origin and urllib.parse.urlsplit(origin).netloc.lower() != (h.headers.get("Host") or "").lower():
                 return self.reply(h, 403, {"error": "Wrong origin."})
+        if method == "POST" and path == "/api/wallpaper":  # the picture itself is the body (not JSON)
+            try:
+                n = int(h.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n <= 0 or n > WALL_MAX_BYTES:
+                return self.reply(h, 413, {"error": f"Pictures can be up to {WALL_MAX_BYTES // 1_000_000} MB. Shrink it to about 1920 pixels wide first."})
+            try:
+                wid = self.walls.add(h.rfile.read(n))
+            except ValueError as e:
+                return self.reply(h, 400, {"error": str(e)})
+            return self.reply(h, 200, {"id": wid, "walls": self.walls.list()})
         body = {}
         if method == "POST":
             try:
@@ -2725,6 +2878,25 @@ class Web:
                 "<body style='font:16px system-ui;background:#111;color:#eee;padding:2rem;max-width:34rem;margin:auto'><h1>Undertow Connect</h1>"
                 "<p>This page needs its key. The receiver printed an address with the key in it when it started "
                 "(or run <code>python3 undertow-connect.py --web-address</code> on the computer).</p>")
+
+    def cover_picture(self):
+        """The cover of the song now playing, fetched here and served from this address, so the TV page may read its pixels to pick colours. Only that one address is ever fetched."""
+        url = self.ctx["player"].about().get("cover") or ""
+        if not url:
+            return None
+        if self.cover_cache[0] == url:
+            return self.cover_cache[1], self.cover_cache[2]
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"undertow-connect/{VERSION}"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = r.read(3_000_001)
+        except (OSError, ValueError):
+            return None
+        ext = sniff_image(data[:16])
+        if not ext or len(data) > 3_000_000:
+            return None
+        self.cover_cache = (url, data, WALL_TYPES[ext])
+        return data, WALL_TYPES[ext]
 
     def static(self, h, name):
         p = find_ui(name)
@@ -2746,7 +2918,7 @@ class Web:
         pl = self.ctx["player"]
         a = pl.about()
         t = self.settings["tv"]
-        out = {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
+        out = {"device": self.ctx["dev"]["name"], "build": ui_build(), "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
         if t["board_always"] or (t["idle"] == "board" and not a["has_track"]):  # the board is only sent (and the weather only fetched) while it is on screen
             b = self.settings["board"]
             allw = board_widgets(b)
@@ -2778,7 +2950,7 @@ class Web:
     def api(self, method, path, body):
         pl, cmds, dev = self.ctx["player"], self.ctx["cmds"], self.ctx["dev"]
         if method == "GET" and path == "/api/state":
-            return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
+            return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "build": ui_build(), "termux": is_termux(), "walls": self.walls.list(), "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
                          "dlna": self.ctx["dlna"].status() if self.ctx.get("dlna") else None, "tv": self.settings["tv"], "sync": {"delay_ms": pl.delay_ms, "clock": pl.clock.info() if pl.clock else None}, "player_ok": bool(read_commands().get("play") or default_play())}
         if method == "GET" and path == "/api/bluetooth":
             return 200, {**bt_list(), "job": self.bt.snapshot()}
@@ -2820,6 +2992,19 @@ class Web:
                 self.settings["ha_token"] = body["ha_token"].strip()[:600]
             save_web(self.settings)
             return 200, {"board": self.settings["board"], "ha_token_set": bool(self.settings.get("ha_token"))}
+        if path == "/api/wallpaper/delete":
+            wid = str(body.get("id", ""))
+            if not self.walls.delete(wid):
+                return 404, {"error": "Not found."}
+            t = self.settings["tv"]  # nothing may keep pointing at it
+            for k in ("wall_idle", "wall_cover"):
+                if t[k] == wid:
+                    t[k] = ""
+            for sc in self.settings["board"]["scenes"]:
+                if sc["bg"]["wall"] == wid:
+                    sc["bg"]["wall"] = ""
+            save_web(self.settings)
+            return 200, {"walls": self.walls.list(), "tv": t, "board": self.settings["board"]}
         if path == "/api/geocode":
             try:
                 return 200, {"results": geocode(body.get("q"))}

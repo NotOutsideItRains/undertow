@@ -6,8 +6,12 @@
 <meta name="color-scheme" content="dark light">
 <title>Undertow Connect</title>
 <link rel="stylesheet" href="/ui/app.css">
+<link rel="stylesheet" href="/ui/toast.css">
+<script src="/ui/icons.js"></script>
+<script src="/ui/toast.js"></script>
 <script type="module" src="/ui/material.js"></script>
 <script type="module" src="/ui/app.js"></script>
+<script type="module" src="/ui/wallpapers.js"></script>
 <script type="module" src="/ui/boardedit.js"></script>
 </head>
 <body>
@@ -103,10 +107,26 @@ python3 undertow-connect.py</pre>
         <md-select id="tvLayout" label="Layout"><md-select-option value="big"><div slot="headline">Big cover</div></md-select-option><md-select-option value="split"><div slot="headline">Cover and text side by side</div></md-select-option><md-select-option value="minimal"><div slot="headline">Text only</div></md-select-option></md-select>
         <md-select id="tvTheme" label="Colors"><md-select-option value="dark"><div slot="headline">Dark</div></md-select-option><md-select-option value="light"><div slot="headline">Light</div></md-select-option><md-select-option value="cover"><div slot="headline">Follow the cover</div></md-select-option></md-select>
         <label class="row spread">Accent color <input id="tvAccent" type="color" value="#7aa2ff" aria-label="Accent color"></label>
+        <label class="row spread">Background color <span class="row"><input id="tvBg" type="color" value="#0b0d12" aria-label="Background color"><md-button id="tvBgReset" color="text">Default</md-button></span></label>
+        <label class="row spread">Dynamic colors from the cover or wallpaper <md-switch id="tvDynamic" aria-label="Dynamic colors"></md-switch></label>
+        <p class="sub small">Like Material You: the receiver looks at the cover (or the wallpaper) and colors the background, the text and the accent to match. It replaces the two colors above while it is on.</p>
         <label class="row spread">Blurred cover as background <md-switch id="tvBlur"></md-switch></label>
         <label class="row spread">Show the clock <md-switch id="tvClock"></md-switch></label>
         <md-select id="tvIdle" label="When nothing is playing"><md-select-option value="clock"><div slot="headline">Show the clock</div></md-select-option><md-select-option value="logo"><div slot="headline">Show the name</div></md-select-option><md-select-option value="blank"><div slot="headline">Black screen</div></md-select-option><md-select-option value="board"><div slot="headline">Show the board (set up in the Board tab)</div></md-select-option></md-select>
       </div>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Wallpapers</h2>
+      <p class="sub">Pictures kept on this receiver, for the TV page. Big pictures are shrunk to about 1920 pixels wide before they are sent. Each scene of the board can have its own picture too (Board tab).</p>
+      <div class="actions"><md-button id="wUp" color="filled">Add pictures</md-button><input id="wFile" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden><span id="wUpText" class="sub"></span></div>
+      <div id="wGrid" class="wgrid" aria-label="Wallpapers"></div>
+      <p id="wNone" class="sub" hidden>No pictures yet.</p>
+      <div class="form">
+        <md-select id="wIdle" label="Behind the clock and the board (nothing playing)"></md-select>
+        <md-select id="wCover" label="Behind the song that is playing"></md-select>
+        <div class="vol"><span class="sub">Dim</span><md-slider id="wDim" min="0" max="80" step="5" value="35" labeled aria-label="How much to darken the picture"></md-slider><span id="wDimText" class="time">35%</span></div>
+      </div>
+      <p class="sub small">Dimming keeps the text easy to read. While a song plays, the cover picture stays on screen; the wallpaper goes behind it (instead of the blurred cover).</p>
     </md-card>
   </section>
 
@@ -178,6 +198,5 @@ sudo loginctl enable-linger $USER</pre>
     </md-card>
   </section>
 </main>
-<div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

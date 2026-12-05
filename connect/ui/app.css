@@ -71,8 +71,6 @@ kbd{border:1px solid currentColor;border-radius:4px;padding:0 4px}
 md-list{background:transparent;--md-list-container-color:transparent}
 .dev{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 input[type=color]{width:48px;height:32px;border:1px solid var(--md-sys-color-outline);border-radius:8px;background:none;padding:2px}
-#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--md-sys-color-inverse-surface);color:var(--md-sys-color-inverse-on-surface);padding:12px 18px;border-radius:12px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .2s}
-#toast.on{opacity:1}
 [hidden]{display:none!important}
 svg{flex:none}
 .warn-text{color:var(--warn-fg);background:var(--warn-bg);padding:10px 12px;border-radius:12px;margin:10px 0}
@@ -85,3 +83,11 @@ svg{flex:none}
 .bwx.on{border-color:var(--md-sys-color-primary);background:var(--md-sys-color-primary-container);color:var(--md-sys-color-on-primary-container)}
 .bwx .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,currentColor 50%);opacity:.6}
 .folderbox{background:var(--md-sys-color-surface-container);border-radius:12px;padding:8px 12px}
+.wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;margin:10px 0}
+.wth{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:var(--md-sys-color-surface-container-highest)}
+.wth img{width:100%;height:100%;object-fit:cover;display:block}
+.wth b{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.6);color:#fff;border-radius:99px;padding:0 8px;font-size:.75rem;line-height:20px}
+.wth button{position:absolute;right:4px;bottom:4px;border:0;border-radius:99px;width:30px;height:30px;display:grid;place-items:center;background:rgba(0,0,0,.6);color:#fff;cursor:pointer}
+.wth .tag{position:absolute;left:6px;bottom:6px;display:flex;gap:4px}
+.wth .tag i{font-style:normal;background:var(--md-sys-color-primary);color:var(--md-sys-color-on-primary);border-radius:99px;padding:0 8px;font-size:.7rem;line-height:18px}
+md-icon-button svg,md-tab svg{width:24px;height:24px}
