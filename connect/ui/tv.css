@@ -3,7 +3,8 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;cursor:none}
 body{background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-#bg{position:fixed;inset:-8%;background-size:cover;background-position:center;filter:blur(60px) saturate(1.4);opacity:0;transition:opacity .6s}
+/* The blurred cover is a tiny picture (96x54, blurred when it is drawn) that the browser scales up: a big blur filter over the whole screen is too much for a small computer, which then paints only part of it. */
+#bg{position:fixed;inset:0;width:100%;height:100%;opacity:0;transition:opacity .6s}
 #shade{position:fixed;inset:0;background:var(--glass)}
 #stage{position:relative;height:100%;display:grid;place-items:center;padding:5vmin}
 .now{display:grid;gap:4vmin;align-items:center;justify-items:center;text-align:center;width:100%;max-width:1600px}

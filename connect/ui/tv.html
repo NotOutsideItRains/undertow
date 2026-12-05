@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Now playing</title>
 <link rel="stylesheet" href="/ui/tv.css">
+<link rel="stylesheet" href="/ui/board.css">
 </head>
 <body>
-<div id="bg"></div><div id="shade"></div>
+<canvas id="bg" width="96" height="54"></canvas><div id="shade"></div>
 <div id="title"></div><div id="clock"></div>
 <div id="stage">
   <div class="now" id="now" hidden>
@@ -17,8 +18,10 @@
   </div>
   <div id="idle" hidden><div class="big" id="idleClock"></div><div class="name" id="idleName"></div><div class="hint" id="idleHint"></div></div>
 </div>
+<div id="board" hidden></div>
 <div id="problem" hidden></div>
 <div id="off"></div>
+<script src="/ui/board.js"></script>
 <script src="/ui/tv.js"></script>
 </body>
 </html>

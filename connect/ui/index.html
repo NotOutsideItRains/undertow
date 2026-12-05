@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/ui/app.css">
 <script type="module" src="/ui/material.js"></script>
 <script type="module" src="/ui/app.js"></script>
+<script type="module" src="/ui/boardedit.js"></script>
 </head>
 <body>
 <header>
@@ -34,6 +35,7 @@ python3 undertow-connect.py</pre>
     <md-tab>Now playing</md-tab>
     <md-tab>Speakers</md-tab>
     <md-tab>TV</md-tab>
+    <md-tab>Board</md-tab>
     <md-tab>Device</md-tab>
   </md-tabs>
 
@@ -78,6 +80,13 @@ python3 undertow-connect.py</pre>
       <div class="vol"><md-slider id="delay" min="-500" max="1000" step="10" value="0" labeled aria-label="Output delay in milliseconds"></md-slider><span id="delayText" class="time">0 ms</span></div>
       <p id="clockText" class="sub small"></p>
     </md-card>
+    <md-card type="elevated">
+      <h2>DLNA / UPnP speaker</h2>
+      <p class="sub">Show this receiver in other players on your network, so foobar2000 (with its UPnP output component), BubbleUPnP, VLC and similar can play to it as well. Off by default.</p>
+      <md-list><md-list-item><div slot="headline">Accept songs from DLNA players</div><div slot="supporting-text" id="dlnaText">Off</div><md-switch id="dlna" slot="end" aria-label="Accept songs from DLNA players"></md-switch></md-list-item></md-list>
+      <p id="dlnaWarn" class="warn-text" hidden></p>
+      <p class="sub small"><strong>Keep in mind:</strong> DLNA has no passwords, so while it is on, any computer on your network can play something here. It only listens to your own network and only plays web addresses, but leave it off if you do not trust the network. Use your Undertow account (the speaker button in Monochrome) for the best quality and for playing together with other receivers.</p>
+    </md-card>
   </section>
 
   <section id="p2" class="panel" hidden>
@@ -96,12 +105,58 @@ python3 undertow-connect.py</pre>
         <label class="row spread">Accent color <input id="tvAccent" type="color" value="#7aa2ff" aria-label="Accent color"></label>
         <label class="row spread">Blurred cover as background <md-switch id="tvBlur"></md-switch></label>
         <label class="row spread">Show the clock <md-switch id="tvClock"></md-switch></label>
-        <md-select id="tvIdle" label="When nothing is playing"><md-select-option value="clock"><div slot="headline">Show the clock</div></md-select-option><md-select-option value="logo"><div slot="headline">Show the name</div></md-select-option><md-select-option value="blank"><div slot="headline">Black screen</div></md-select-option></md-select>
+        <md-select id="tvIdle" label="When nothing is playing"><md-select-option value="clock"><div slot="headline">Show the clock</div></md-select-option><md-select-option value="logo"><div slot="headline">Show the name</div></md-select-option><md-select-option value="blank"><div slot="headline">Black screen</div></md-select-option><md-select-option value="board"><div slot="headline">Show the board (set up in the Board tab)</div></md-select-option></md-select>
       </div>
     </md-card>
   </section>
 
   <section id="p3" class="panel" hidden>
+    <md-card type="elevated">
+      <h2>Idle board</h2>
+      <p class="sub">When nothing is playing, the TV page can show a board of widgets (clock, weather and more) instead of a plain clock. When music starts, the cover takes over, and the board comes back when it stops.</p>
+      <label class="row spread">Show the board when nothing is playing <md-switch id="bIdle" aria-label="Show the board when nothing is playing"></md-switch></label>
+      <div class="actions"><md-button id="bOpen" color="tonal">Open the TV page</md-button></div>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Layout</h2>
+      <p class="sub">Scenes take turns on the TV page. Start from a preset, then change this scene any way you like.</p>
+      <div id="bScenes" class="actions"></div>
+      <div id="bScene" class="form"></div>
+      <div id="bPresets" class="actions"></div>
+      <div id="bgrid" class="bgrid" aria-label="Board layout"></div>
+      <div class="actions">
+        <md-select id="bType" label="Add a widget" value="clock"><md-select-option value="clock"><div slot="headline">Clock</div></md-select-option><md-select-option value="weather"><div slot="headline">Weather</div></md-select-option><md-select-option value="forecast"><div slot="headline">Forecast</div></md-select-option><md-select-option value="news"><div slot="headline">News</div></md-select-option><md-select-option value="podcasts"><div slot="headline">Podcasts</div></md-select-option><md-select-option value="photos"><div slot="headline">Photos</div></md-select-option><md-select-option value="sun"><div slot="headline">Sun and moon</div></md-select-option><md-select-option value="status"><div slot="headline">Pi status</div></md-select-option><md-select-option value="countdown"><div slot="headline">Countdown</div></md-select-option><md-select-option value="ha"><div slot="headline">Home Assistant tiles</div></md-select-option><md-select-option value="recent"><div slot="headline">Recently played</div></md-select-option><md-select-option value="text"><div slot="headline">Text</div></md-select-option></md-select>
+        <md-button id="bAdd" color="tonal">Add</md-button>
+      </div>
+      <div id="bopts" class="form"></div>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Weather</h2>
+      <div class="form">
+        <md-select id="wSource" label="Where the weather comes from"><md-select-option value="open-meteo"><div slot="headline">Open-Meteo (free, no account)</div></md-select-option><md-select-option value="homeassistant"><div slot="headline">A Home Assistant sensor</div></md-select-option></md-select>
+        <md-select id="wUnit" label="Units"><md-select-option value="c"><div slot="headline">Celsius, km/h</div></md-select-option><md-select-option value="f"><div slot="headline">Fahrenheit, mph</div></md-select-option></md-select>
+      </div>
+      <p id="wNow" class="sub"></p>
+      <div id="wOm">
+        <div class="actions"><md-text-field id="wCity" label="Search for your city" maxlength="80"></md-text-field><md-button id="wSearch" color="tonal">Search</md-button></div>
+        <div id="wHits"></div>
+        <p class="sub small">The receiver asks Open-Meteo for the weather at that place. Only the coordinates are sent.</p>
+      </div>
+      <div id="wHa" hidden>
+        <div class="form">
+          <md-text-field id="haUrl" label="Home Assistant address, like http://homeassistant.local:8123" maxlength="200"></md-text-field>
+          <md-text-field id="haToken" label="Long-lived access token" type="password" maxlength="600" autocomplete="off"></md-text-field>
+          <p id="haTokenHint" class="sub small"></p>
+          <div class="actions"><md-button id="haFind" color="tonal">Find my entities</md-button><md-button id="haForget" color="text">Remove saved token</md-button></div>
+          <md-select id="haEntity" label="Weather or temperature entity" hidden></md-select>
+          <div class="actions"><md-button id="haSave" color="filled">Save</md-button></div>
+        </div>
+        <p class="sub small">Create the token in Home Assistant under your profile, Security. It is kept on the receiver only and is never shown again.</p>
+      </div>
+    </md-card>
+  </section>
+
+  <section id="p4" class="panel" hidden>
     <md-card type="elevated">
       <h2>This receiver</h2>
       <md-list id="info"></md-list>

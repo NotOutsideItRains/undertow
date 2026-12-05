@@ -21,7 +21,7 @@ async function api(path, body) {
 }
 
 // ---- tabs
-const panels = ["p0", "p1", "p2", "p3"];
+const panels = ["p0", "p1", "p2", "p3", "p4"];
 let tab = 0;
 function showTab(i) {
   tab = i;
@@ -75,8 +75,22 @@ function info() {
   }
   const rows = [["Name", st.device], ["Server", st.server], ["Receiver version", st.version], ["Clock match with the server", st.sync && st.sync.clock ? "round trip " + st.sync.clock.rtt + " ms" : "measuring"], ["Started over SSH", st.ssh.ssh ? (st.ssh.persistent ? "Yes, inside tmux/screen/a service: safe" : "Yes, and not in tmux: it will stop when SSH closes") : "No"]];
   $("info").replaceChildren(...rows.map(([k, v]) => { const li = document.createElement("md-list-item"); const h = document.createElement("div"); h.slot = "headline"; h.textContent = v; const s = document.createElement("div"); s.slot = "supporting-text"; s.textContent = k; li.append(h, s); return li; }));
+  dlnaInfo();
   const t = st.tv; if (!tvBusy) { $("tvName").value = t.name; $("tvLayout").value = t.layout; $("tvTheme").value = t.theme; $("tvAccent").value = t.accent; $("tvBlur").selected = t.blur; $("tvClock").selected = t.clock; $("tvIdle").value = t.idle; }
 }
+// ---- DLNA
+let dlnaBusy = false;
+function dlnaInfo() {
+  const d = st.dlna; if (!d || dlnaBusy) return;
+  $("dlna").selected = d.on;
+  $("dlnaText").textContent = d.on ? "On: it shows up as \u201c" + d.name + "\u201d in DLNA players" + (d.discovery ? "" : " (they cannot find it by themselves; address " + d.address + ")") : "Off";
+  $("dlnaWarn").hidden = !d.error; $("dlnaWarn").textContent = d.error || "";
+}
+$("dlna").addEventListener("change", async (e) => {
+  dlnaBusy = true;
+  try { st.dlna = await api("dlna", { on: e.target.selected }); toast(st.dlna.on ? "DLNA is on." : "DLNA is off."); } catch (er) { toast(er.message); try { st.dlna = await api("dlna"); } catch {} }
+  dlnaBusy = false; dlnaInfo();
+});
 let pollOk = true;
 async function poll() {
   try { st = await api("state"); render(); setLink(true); if (st.job.busy || lastJobBusy) jobUpdate(st.job); } catch (e) { setLink(false, e.message); }
@@ -176,8 +190,10 @@ function saveTv() {
 ["tvLayout", "tvTheme", "tvIdle", "tvBlur", "tvClock"].forEach((i) => $(i).addEventListener("change", saveTv));
 
 // ---- go
-let start = 0; try { start = Math.min(3, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
+let start = 0; try { start = Math.min(4, Math.max(0, parseInt(localStorage.getItem("uc-tab") || "0", 10) || 0)); } catch {}
 customElements.whenDefined("md-tabs").then(() => { $("tabs").activeTabIndex = start; });
 showTab(start);
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);
 setInterval(() => { if (!document.hidden && tab === 1) { loadBt(); loadSinks(); } }, 6000);
+
+export { api, toast, $ };

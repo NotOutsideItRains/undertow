@@ -56,6 +56,29 @@ TV page:       http://192.168.1.50:8765/tv?key=...
 - It can control playback, Bluetooth, the sound output and the TV look. It cannot change `commands.ini` or run anything you did not write there. Pages from other websites cannot drive it (header, origin and host checks), and wrong keys are slowed down.
 - The page files come from your Undertow (`/__off/connect/ui/`), are cached next to the pairing, and a `ui` folder next to the script (a clone of this repository) is used first. If the receiver has not been able to download them yet, the page says so.
 
+## 4b. The idle board: weather and more on the TV page
+
+By default the TV page shows a clock when nothing is playing. Turn on the **Board** tab's switch (or pick "Show the board" under **TV**, "When nothing is playing") and it shows widgets instead. When music starts the cover takes over, and the board comes back when it stops.
+
+- **Layout:** pick a preset (clock and weather, big clock, weather first, dashboard) and change it however you like: drag a widget to move it, drag its corner to resize it, click it to change its options, add or remove widgets. The screen is a grid of 12 by 8 cells.
+- **Widgets:** clock (with date, seconds, 24-hour), text, weather, a 5-day forecast, news headlines, podcasts, a photo slideshow, sun and moon, Pi status, a countdown, Home Assistant tiles and recently played songs.
+- **Weather from Open-Meteo** (free, no account): type your city, pick it from the list and answer "Is this the right place?". Only the coordinates are sent to Open-Meteo. Celsius or Fahrenheit.
+- **Weather from Home Assistant:** give the address (like `http://homeassistant.local:8123`) and a long-lived access token (your Home Assistant profile, Security), press **Find my entities**, and pick a weather entity or a temperature sensor. The token is stored in `web.json` on the receiver (readable only by you) and is never sent to a page again.
+- **News:** pick Google News (top stories, a topic, or a search, for your country and language), a newspaper from the short list, or paste any RSS or Atom address. Up to four sources per widget; the newest headlines from all of them are mixed, with the paper's name and how long ago.
+- **Podcasts:** search by name (this asks Apple's podcast directory, which sees only your search words) or paste a feed address. It shows each show's artwork (only if the feed gives an `https` address) and its latest episode titles.
+- **Photos:** a slideshow of the pictures in a folder on the receiver (JPEG, PNG, GIF, WebP, up to 15 MB each, three levels of folders deep). Press "Choose a folder": it lists your pictures folders, **USB sticks and cards** that are mounted (under `/media`, `/run/media` or `/mnt`), and phones the desktop has mounted, and you click your way to the folder. Choose how often it changes, fill or fit, and random order. The list is checked again every minute, so a stick plugged in later shows up. For a full-screen frame use the "Photo frame" preset (a photo widget with a small clock on top).
+  - Folders can only be inside your home folder or the places where sticks and phones are mounted. The TV page is only ever given a widget's number and a file name from the list, never a path; links that lead outside the folder are ignored.
+  - **Phones:** an Android phone set to "file transfer" shows up only if the Pi's desktop mounts it (a Pi with the desktop usually does, as a folder under `/run/user/<id>/gvfs`). An iPhone needs `ifuse` and a trust prompt on the phone, and you mount it yourself; point the slideshow at that folder. This part depends on your system, so a USB stick (or a folder your phone syncs into) is the reliable way.
+- **Scenes:** the board can have up to six scenes that take turns on the TV page (each shown for the time you choose, from 5 seconds to 5 minutes, with a fade and small dots at the bottom), for example photos, then news, then weather. Presets and widgets apply to the scene you have selected. With one scene it simply stays.
+- **Sun and moon:** sunrise, sunset, length of the day and the moon's phase for the place chosen under Weather. Worked out on the receiver, so no network. Times are in the receiver's own time zone (set it with `timedatectl` if they look off); the moon is the average cycle, right to about a day.
+- **Pi status:** the computer's name and address, CPU temperature, load, memory, disk and uptime. Whatever the computer cannot tell is left out.
+- **Countdown:** days until (or since) a date you pick, with your own label.
+- **Home Assistant tiles:** up to six entities (a door, a light, a sensor) with their state. Uses the address and token you saved under Weather; "Load my entities" lists everything so you can pick. Updated every 30 seconds.
+- **Recently played:** the last few songs this receiver played, newest first. They are kept in memory only, so they are gone after a restart.
+- Not included: a calendar (recurring events need more than a simple feed) and air quality.
+- Feeds are refreshed every 15 minutes, at most 8 sources on the whole board, and only while the board is on screen.
+- The receiver does all the fetching (at most every 10 minutes, and only while the board is on screen with a weather widget); the TV page only talks to the receiver. Only the control key can change any of this, and only `http` and `https` addresses with small answers are fetched.
+
 ## 5. Groups: several receivers playing together
 
 In Monochrome's speaker menu choose **Make a group…**, name it and tick two or more of your devices (a Pi in the kitchen and one in the living room, say). A group is picked like a device, and every member plays the same song at the same moment.
@@ -69,7 +92,27 @@ How the timing works (the idea is the same as BitChord's "listen together": the 
 - **Output delay:** on a receiver's control page (Speakers tab) a slider starts that output earlier. Bluetooth usually needs 100 to 300 ms; listen to two receivers side by side and adjust until the echo is gone. It is saved.
 - What to expect: this puts receivers within a few tens of milliseconds of each other on a good network, which is right for different rooms. It is not sample-locked and there is no drift correction during a song (the next song, pause or seek starts everyone together again), so for speakers in the **same** room, keep them on one Pi with USB outputs (section 4). Measured only between two receivers on one computer (about 1 ms apart); across real networks and Bluetooth speakers it is untested.
 
-## 6. Started over SSH? Use tmux
+## 6. DLNA / UPnP: play to it from foobar2000 and other players
+
+Turn on **DLNA** and the receiver shows up on your network as a UPnP/DLNA speaker (a "MediaRenderer"), so players that can send music to such a speaker can play to it too:
+
+```bash
+python3 undertow-connect.py --dlna        # for this run; or use the switch on the control page's Device tab, which is remembered
+```
+
+It is **off by default**. The receiver keeps working as an Undertow device at the same time. A DLNA song and an Undertow song never play together: the newest one takes over.
+
+- **foobar2000**: install the [foo_out_upnp](https://foobar2000.org/components/view/foo_out_upnp) component ("UPnP MediaRenderer Output"), then pick your receiver under *Preferences, Playback, Output*, or with the Output Switcher in the toolbar. foobar2000 serves the song itself and the receiver plays it from there, so the PC must stay on.
+- **Others**: any player that can send music to a UPnP/DLNA speaker should list it by the receiver's name, for example BubbleUPnP or VLC (Playback, Renderer). For a player that wants an address instead of finding it by itself, use `http://<the Pi's address>:49152/dlna/desc.xml` (`--dlna-port` changes the port).
+- What works: play, pause, seek, stop, volume and mute, the next song from the controller (it starts as soon as the first one ends, with a short gap, not gapless), and the title, artist and album shown on the control page and the TV page (the cover only if the player gives an `https` address). Songs play through your own `play` command in `commands.ini` like any other, in whatever format the player sends.
+- **Quality is the sender's**: Undertow's own path plays the original file; with DLNA the player decides. foobar2000's output component sends what foobar2000 decoded, in a format your Pi can play (check the player's settings for the format).
+- It uses UDP port 1900 (finding it) and TCP port 49152 (control): open them if the Pi has a firewall. Controllers need to be on the same network (the same subnet, for finding it).
+
+**Safety.** DLNA has no passwords, so while it is on, any computer on your network can make the receiver play something. What the code does about that: it only listens to private addresses (your own network, never the internet); a controller can only give it an `http(s)` address to play (no files, no other schemes), which reaches your play command only in `UC_URL`, never pasted into a command line; a web page cannot drive it (a browser cannot send these requests without a header that this refuses to answer); events go only back to the computer that asked; and the Undertow server can never tell it to play a DLNA address (those commands are internal and dropped if the server sends them). Leave DLNA off if you do not trust the network, and use it only on a network you do.
+
+Not done: playing from your Undertow account to *other people's* DLNA speakers (this is the receiver side only), a DLNA media server (the receiver does not share any files), and Sendspin. Tested with an independent UPnP client library and the unit tests (`connect/test_dlna.py`); not yet tried with foobar2000 or other real players, so a player may behave in a way the tests did not cover.
+
+## 7. Started over SSH? Use tmux
 
 If you start the receiver in an SSH window, it is killed when that window closes or the connection drops, and the speaker goes quiet. The receiver notices SSH (`SSH_CONNECTION`) and warns you, in the terminal and on the control page, unless it is already inside tmux, screen or a systemd service:
 
@@ -80,7 +123,7 @@ python3 undertow-connect.py
 
 Leave with `Ctrl+b` then `d`; come back with `tmux attach -t music`. For starting at every boot, see the last section.
 
-## 7. Run at boot
+## 8. Run at boot
 
 ```bash
 python3 undertow-connect.py --print-systemd
