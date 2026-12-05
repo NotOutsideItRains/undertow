@@ -119,11 +119,13 @@ python3 undertow-connect.py</pre>
     </md-card>
     <md-card type="elevated">
       <h2>Layout</h2>
-      <p class="sub">Start from a preset, then change it any way you like.</p>
+      <p class="sub">Scenes take turns on the TV page. Start from a preset, then change this scene any way you like.</p>
+      <div id="bScenes" class="actions"></div>
+      <div id="bScene" class="form"></div>
       <div id="bPresets" class="actions"></div>
       <div id="bgrid" class="bgrid" aria-label="Board layout"></div>
       <div class="actions">
-        <md-select id="bType" label="Add a widget" value="clock"><md-select-option value="clock"><div slot="headline">Clock</div></md-select-option><md-select-option value="weather"><div slot="headline">Weather</div></md-select-option><md-select-option value="forecast"><div slot="headline">Forecast</div></md-select-option><md-select-option value="news"><div slot="headline">News</div></md-select-option><md-select-option value="podcasts"><div slot="headline">Podcasts</div></md-select-option><md-select-option value="photos"><div slot="headline">Photos</div></md-select-option><md-select-option value="text"><div slot="headline">Text</div></md-select-option></md-select>
+        <md-select id="bType" label="Add a widget" value="clock"><md-select-option value="clock"><div slot="headline">Clock</div></md-select-option><md-select-option value="weather"><div slot="headline">Weather</div></md-select-option><md-select-option value="forecast"><div slot="headline">Forecast</div></md-select-option><md-select-option value="news"><div slot="headline">News</div></md-select-option><md-select-option value="podcasts"><div slot="headline">Podcasts</div></md-select-option><md-select-option value="photos"><div slot="headline">Photos</div></md-select-option><md-select-option value="sun"><div slot="headline">Sun and moon</div></md-select-option><md-select-option value="status"><div slot="headline">Pi status</div></md-select-option><md-select-option value="countdown"><div slot="headline">Countdown</div></md-select-option><md-select-option value="ha"><div slot="headline">Home Assistant tiles</div></md-select-option><md-select-option value="recent"><div slot="headline">Recently played</div></md-select-option><md-select-option value="text"><div slot="headline">Text</div></md-select-option></md-select>
         <md-button id="bAdd" color="tonal">Add</md-button>
       </div>
       <div id="bopts" class="form"></div>

@@ -124,19 +124,84 @@
       } };
   };
 
-  let layoutKey = "", live = [];
+  RENDER.sun = (w) => {
+    const root = el("div", "sunw"); let last = "";
+    return { root, data(d) {
+      const x = d.sun, k = JSON.stringify(x); if (k === last) return; last = k; root.replaceChildren();
+      if (!x || x.error) { root.append(el("div", "wmsg", x && x.error ? x.error : "…")); return; }
+      const m = x.moon, p = m.phase, kk = Math.cos(2 * Math.PI * p);
+      const lit = s("path", { d: "M0 -10 A10 10 0 0 1 0 10 A" + (Math.abs(kk) * 10).toFixed(2) + " 10 0 0 " + (kk > 0 ? 0 : 1) + " 0 -10 Z", fill: "var(--moon)", transform: p < 0.5 ? "" : "scale(-1 1)" });
+      root.append(s("svg", { viewBox: "-11 -11 22 22", class: "moon" }, s("circle", { r: 10, fill: "rgba(128,138,160,.28)" }), lit));
+      root.append(el("div", "wlabel", m.name), el("div", "wmore", m.lit + "% lit"));
+      if (x.sunrise) { const h = Math.floor(x.daylight / 60), mi = x.daylight % 60; root.append(el("div", "sunrow", "Sunrise " + x.sunrise + "   ·   Sunset " + x.sunset), el("div", "wmore", h + " h " + mi + " min of daylight")); }
+      else root.append(el("div", "sunrow", x.polar === "day" ? "The sun stays up all day" : "The sun stays down all day"));
+    } };
+  };
+  const span = (n) => { const d = Math.floor(n / 86400), h = Math.floor(n % 86400 / 3600), m = Math.floor(n % 3600 / 60); return d ? d + " d " + h + " h" : h ? h + " h " + m + " min" : m + " min"; };
+  RENDER.status = (w) => {
+    const root = el("div", "statw"); let last = "";
+    return { root, data(d) {
+      const x = d.status, k = JSON.stringify(x); if (k === last) return; last = k; root.replaceChildren();
+      if (!x) { root.append(el("div", "wmsg", "…")); return; }
+      const rows = [["Name", x.name], ["Address", x.ip], ["CPU temperature", x.temp != null ? x.temp + " °C" : null], ["Load", x.load != null ? x.load + (x.cpus ? " (" + x.cpus + " cores)" : "") : null], ["Memory used", x.mem != null ? x.mem + "%" : null], ["Disk used", x.disk != null ? x.disk + "%" : null], ["Up for", x.uptime != null ? span(x.uptime) : null]];
+      for (const [a, b] of rows) if (b != null) root.append(el("div", "sk", a), el("div", "sv", String(b)));
+    } };
+  };
+  RENDER.countdown = (w) => {
+    const root = el("div", "cdw"), n = el("div", "cdnum"), t = el("div", "cdtext"); root.append(n, t);
+    return { root, tick() {
+      if (!w.opt.date) { n.textContent = ""; t.textContent = "Pick a date on the Board tab."; return; }
+      const a = new Date(); a.setHours(0, 0, 0, 0); const days = Math.round((new Date(w.opt.date + "T00:00:00") - a) / 86400000), label = w.opt.label || w.opt.date;
+      if (days === 0) { n.textContent = "Today"; t.textContent = label; } else { n.textContent = Math.abs(days); t.textContent = (Math.abs(days) === 1 ? "day " : "days ") + (days > 0 ? "until " : "since ") + label; }
+    } };
+  };
+  RENDER.ha = (w) => {
+    const root = el("div", "haw"); let last = "";
+    return { root, data(d) {
+      const h = d.ha, k = JSON.stringify(h); if (k === last) return; last = k; root.replaceChildren();
+      if (!w.opt.entities.length) { root.append(el("div", "wmsg", "Pick what to show on the Board tab.")); return; }
+      if (h && h.error) { root.append(el("div", "wmsg", h.error)); return; }
+      for (const id of w.opt.entities) {
+        const t = h && h.tiles && h.tiles[id], tile = el("div", "hat"), v = el("div", "hav");
+        v.append(el("span", "", t ? t.state : "…"), el("small", "", t && t.unit ? " " + t.unit : "")); tile.append(el("div", "han", t ? t.name : id), v); root.append(tile);
+      }
+    } };
+  };
+  RENDER.recent = (w) => {
+    const root = el("div", "recw"); let last = "";
+    return { root, data(d) {
+      const r = (d.recent || []).slice(0, w.opt.count || 5), k = JSON.stringify(r); if (k === last) return; last = k; root.replaceChildren(el("div", "ptitle", "Played lately"));
+      if (!r.length) { root.append(el("div", "wmsg", "Nothing played since this receiver started.")); return; }
+      for (const i of r) { const row = el("div", "nitem"); row.append(el("div", "nhead", i.title), el("div", "nmeta", [i.artist, age(i.ts)].filter(Boolean).join("  ·  "))); root.append(row); }
+    } };
+  };
+
+  let cfgKey = "", idx = 0, since = 0, shown = "", live = [], lastSeen = 0, switching = false;
+  function build(root, scenes, sc) {
+    live = []; root.replaceChildren();
+    for (const w of sc.widgets) {
+      const mk = RENDER[w.type]; if (!mk) continue;
+      const part = mk(w), cell = el("section", "bw bw-" + w.type);
+      cell.style.gridColumn = (w.x + 1) + " / span " + w.w; cell.style.gridRow = (w.y + 1) + " / span " + w.h;
+      cell.append(part.root); root.append(cell); live.push(part);
+    }
+    if (!sc.widgets.length) root.append(el("div", "wmsg empty", "This scene is empty. Add widgets on the Board tab of the control page."));
+    if (scenes.length > 1) { const dots = el("div", "sdots"); scenes.forEach((x, i) => dots.append(el("i", i === idx ? "on" : ""))); root.append(dots); }
+  }
   window.UCBoard = {
     update(root, d) {
-      const ws = (d.board && d.board.widgets) || [], key = JSON.stringify(ws);
-      if (key !== layoutKey) {
-        layoutKey = key; live = []; root.replaceChildren();
-        for (const w of ws) {
-          const mk = RENDER[w.type]; if (!mk) continue;
-          const part = mk(w), cell = el("section", "bw bw-" + w.type);
-          cell.style.gridColumn = (w.x + 1) + " / span " + w.w; cell.style.gridRow = (w.y + 1) + " / span " + w.h;
-          cell.append(part.root); root.append(cell); live.push(part);
-        }
-        if (!ws.length) root.append(el("div", "wmsg empty", "The board is empty. Add widgets on the Board tab of the control page."));
+      const scenes = (d.board && d.board.scenes) || [], now = Date.now(), key = JSON.stringify(scenes);
+      if (now - lastSeen > 3000) since = now; // the board was away (music played): start the scene's time again
+      lastSeen = now;
+      if (key !== cfgKey) { cfgKey = key; if (idx >= scenes.length) idx = 0; }
+      if (switching || !scenes.length) return;
+      if (scenes.length > 1 && now - since >= scenes[idx].seconds * 1000) { idx = (idx + 1) % scenes.length; since = now; }
+      const sc = scenes[idx], sk = sc.id + "|" + idx + "|" + JSON.stringify(sc.widgets) + scenes.length;
+      if (sk !== shown) {
+        const change = shown && shown.split("|")[0] !== sc.id;
+        shown = sk;
+        if (change) { switching = true; root.style.opacity = 0; setTimeout(() => { build(root, scenes, sc); root.style.opacity = 1; switching = false; }, 450); return; }
+        build(root, scenes, sc);
       }
       for (const p of live) { if (p.tick) p.tick(); if (p.data) p.data(d); }
     },

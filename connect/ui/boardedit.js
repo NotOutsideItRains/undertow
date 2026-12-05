@@ -2,8 +2,8 @@
 import { api, toast, $ } from "/ui/app.js";
 
 const COLS = 12, ROWS = 8;
-const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts", photos: "Photos" };
-const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2], news: [3, 2], podcasts: [3, 2], photos: [2, 2] };
+const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts", photos: "Photos", sun: "Sun and moon", status: "Pi status", countdown: "Countdown", ha: "Home Assistant", recent: "Recently played" };
+const MIN = { clock: [2, 1], text: [1, 1], weather: [2, 2], forecast: [2, 2], news: [3, 2], podcasts: [3, 2], photos: [2, 2], sun: [2, 2], status: [2, 2], countdown: [2, 1], ha: [2, 1], recent: [3, 2] };
 const W = (type, x, y, w, h, opt = {}) => ({ id: "w" + Math.random().toString(36).slice(2, 8), type, x, y, w, h, opt });
 const CLOCK = { seconds: false, h24: false, date: true };
 const PRESETS = {
@@ -23,6 +23,9 @@ const GNEWS = {
   search: (q, region) => "https://news.google.com/rss/search?q=" + encodeURIComponent(q) + "&" + qs(REGIONS[region]),
 };
 const PRESET_FEEDS = { "BBC News, world": "https://feeds.bbci.co.uk/news/world/rss.xml", "The Guardian, world": "https://www.theguardian.com/world/rss", "NPR, top stories": "https://feeds.npr.org/1001/rss.xml", "Al Jazeera": "https://www.aljazeera.com/xml/rss/all.xml", "Hacker News, front page": "https://hnrss.org/frontpage", "Ars Technica": "https://feeds.arstechnica.com/arstechnica/index" };
+const SIZE = { clock: [4, 3], forecast: [4, 4], news: [4, 4], podcasts: [4, 4], photos: [4, 4], sun: [3, 4], status: [3, 4], recent: [4, 4], countdown: [3, 2], ha: [4, 3] };
+const DEFAULT_OPT = { clock: () => ({ ...CLOCK }), text: () => ({ text: "Hello", size: 2 }), forecast: () => ({ days: 5 }), news: () => ({ feeds: [GNEWS.top()], count: 5 }), podcasts: () => ({ feeds: [], count: 2 }),
+  photos: () => ({ folder: "", interval: 15, fit: "cover", shuffle: true }), weather: () => ({}), sun: () => ({}), status: () => ({}), countdown: () => ({ label: "", date: "" }), ha: () => ({ entities: [] }), recent: () => ({ count: 5 }) };
 const titles = {}; // feed address -> name, for the list (filled when a source is added or checked)
 let board = null, haSet = false, sel = null, saveTimer = null, loaded = false;
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -38,12 +41,14 @@ function summary(w) {
   if (w.type === "clock") return (w.opt.h24 ? "13:45" : "1:45 PM") + (w.opt.date ? "\nMonday" : "");
   if (w.type === "text") return w.opt.text || "(empty)";
   if (w.type === "photos") return w.opt.folder ? w.opt.folder.split("/").pop() || w.opt.folder : "no folder yet";
+  if (w.type === "countdown") return (w.opt.label || "(no label)") + (w.opt.date ? "\n" + w.opt.date : "");
+  if (w.type === "ha") return (w.opt.entities || []).length + " entity(ies)";
   if (w.type === "news" || w.type === "podcasts") return (w.opt.feeds || []).length + (w.type === "news" ? " source(s)" : " podcast(s)");
   return NAMES[w.type];
 }
 function draw(skipOpts) {
   const g = $("bgrid"); g.replaceChildren();
-  for (const w of board.widgets) {
+  for (const w of scene().widgets) {
     const b = el("div", "bwx" + (w.id === sel ? " on" : ""));
     b.style.left = (w.x / COLS * 100) + "%"; b.style.top = (w.y / ROWS * 100) + "%"; b.style.width = (w.w / COLS * 100) + "%"; b.style.height = (w.h / ROWS * 100) + "%";
     b.append(el("strong", "", NAMES[w.type]), el("span", "", summary(w)));
@@ -66,11 +71,11 @@ function begin(e, w, mode) {
   addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up); draw();
 }
 function free(w, h) {
-  for (let y = 0; y + h <= ROWS; y++) for (let x = 0; x + w <= COLS; x++) if (!board.widgets.some((o) => x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h)) return [x, y];
+  for (let y = 0; y + h <= ROWS; y++) for (let x = 0; x + w <= COLS; x++) if (!scene().widgets.some((o) => x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h)) return [x, y];
   return [0, 0];
 }
 function options() {
-  const box = $("bopts"), w = board.widgets.find((x) => x.id === sel);
+  const box = $("bopts"), w = scene().widgets.find((x) => x.id === sel);
   box.replaceChildren();
   if (!w) { box.append(el("p", "sub", "Click a widget to change it. Drag it to move it, and drag its corner to resize it.")); return; }
   box.append(el("h3", "", NAMES[w.type]));
@@ -88,9 +93,19 @@ function options() {
   }
   if (w.type === "news" || w.type === "podcasts") feedsUi(box, w);
   if (w.type === "photos") photosUi(box, w);
+  if (w.type === "countdown") {
+    const l = mk("md-text-field", { label: "What are you counting to?", value: w.opt.label || "", maxLength: 40 }), d = mk("md-text-field", { label: "Date", type: "date", value: w.opt.date || "" });
+    l.addEventListener("input", () => { w.opt.label = l.value; clearTimeout(l._d); l._d = setTimeout(() => draw(true), 300); save(); });
+    d.addEventListener("input", () => { w.opt.date = d.value; clearTimeout(d._d); d._d = setTimeout(() => draw(true), 300); save(); });
+    box.append(l, d);
+  }
+  if (w.type === "recent") { const z = opts("Songs to show", { 3: "3", 4: "4", 5: "5", 6: "6", 7: "7", 8: "8" }, String(w.opt.count || 5)); z.addEventListener("change", () => { w.opt.count = +z.value; save(); }); box.append(z, mk("p", { className: "sub small", textContent: "Only songs played since the receiver started are remembered, and only in memory." })); }
+  if (w.type === "ha") haUi(box, w);
+  if (w.type === "sun") box.append(mk("p", { className: "sub small", textContent: "Uses the place chosen under Weather. Times are in this computer's time zone; the moon is calculated here, so no network is needed." }));
+  if (w.type === "status") box.append(mk("p", { className: "sub small", textContent: "Shows this computer's name, address, temperature, load, memory, disk and uptime. Parts it cannot read are left out." }));
   if (w.type === "weather" || w.type === "forecast") box.append(el("p", "sub small", "Choose the place below, in Weather."));
   const del = document.createElement("md-button"); del.color = "text"; del.textContent = "Remove this widget";
-  del.addEventListener("click", () => { board.widgets = board.widgets.filter((x) => x !== w); sel = null; draw(); save(); });
+  del.addEventListener("click", () => { scene().widgets = scene().widgets.filter((x) => x !== w); sel = null; draw(); save(); });
   box.append(del);
 }
 
@@ -100,7 +115,7 @@ function opts(label, map, value) { const s = mk("md-select", { label }); for (co
 function addFeed(w, url, name) {
   if (w.opt.feeds.includes(url)) return toast("That source is already there.");
   if (w.opt.feeds.length >= 4) return toast("Four sources per widget is the most.");
-  if (board.widgets.reduce((n, x) => n + ((x.opt.feeds || []).length), 0) >= 8) return toast("Eight sources on the whole board is the most.");
+  if (allWidgets().reduce((n, x) => n + ((x.opt.feeds || []).length), 0) >= 8) return toast("Eight sources on the whole board is the most.");
   w.opt.feeds.push(url); if (name) titles[url] = name; draw(); save();
 }
 async function checkAdd(w, url) {
@@ -149,6 +164,9 @@ function feedsUi(box, w) {
 }
 
 // ---- photos: choose a folder on the receiver (a USB stick, a phone that shows up as a folder, or any folder)
+let cur = 0;
+const scene = () => board.scenes[Math.min(cur, board.scenes.length - 1)];
+const allWidgets = () => board.scenes.flatMap((x) => x.widgets);
 let browsing = null; // { id, data } while the folder chooser is open
 function photosUi(box, w) {
   const sel2 = (label, map, value, fn) => { const s = opts(label, map, value); s.addEventListener("change", () => fn(s.value)); return s; };
@@ -187,6 +205,38 @@ function folderPanel(box, w) {
     panel.append(l);
   }
   box.append(panel);
+}
+
+// ---- Home Assistant tiles
+let haAll = null;
+function haUi(box, w) {
+  w.opt.entities = w.opt.entities || [];
+  box.append(mk("p", { className: "sub", textContent: w.opt.entities.length ? "Showing:" : "Nothing chosen yet (up to 6)." }));
+  const list = mk("md-list");
+  for (const e of w.opt.entities) { const li = mk("md-list-item"), h = mk("div", { textContent: e }), rm = mk("md-button", { textContent: "Remove" }); h.slot = "headline"; rm.slot = "end"; rm.color = "text"; rm.addEventListener("click", () => { w.opt.entities = w.opt.entities.filter((x) => x !== e); draw(); save(); }); li.append(h, rm); list.append(li); }
+  box.append(list);
+  const find = mk("md-button", { color: "tonal", textContent: haAll ? "Reload my entities" : "Load my entities" }), q = mk("md-text-field", { label: "Filter, like door or temperature", hidden: !haAll }), hits = mk("div");
+  const show = () => {
+    hits.replaceChildren(); if (!haAll) return; const f = q.value.trim().toLowerCase(), l = mk("md-list");
+    for (const e of haAll.filter((x) => !f || (x.id + " " + x.name).toLowerCase().includes(f)).slice(0, 30)) { const li = mk("md-list-item", { type: "button" }), a = mk("div", { textContent: e.name }), b = mk("div", { textContent: e.id + " · " + e.state + (e.unit ? " " + e.unit : "") }); a.slot = "headline"; b.slot = "supporting-text"; li.append(a, b); li.addEventListener("click", () => { if (w.opt.entities.length >= 6) return toast("Six is the most."); if (!w.opt.entities.includes(e.id)) w.opt.entities.push(e.id); draw(); save(); }); l.append(li); }
+    hits.append(l);
+  };
+  find.addEventListener("click", async () => { try { haAll = (await api("ha/entities", { all: true })).entities; options(); } catch (e) { toast(e.message + " Set the address and token under Weather first."); } });
+  q.addEventListener("input", show); box.append(find, q, hits); show();
+}
+
+// ---- scenes: pages of the board that take turns
+function scenesUi() {
+  const row = $("bScenes"); row.replaceChildren();
+  board.scenes.forEach((sc, i) => { const b = mk("md-button", { color: i === cur ? "filled" : "tonal", textContent: sc.name || "Scene " + (i + 1) }); b.addEventListener("click", () => { cur = i; sel = null; browsing = null; draw(); scenesUi(); }); row.append(b); });
+  if (board.scenes.length < 6) { const add = mk("md-button", { color: "text", textContent: "+ New scene" }); add.addEventListener("click", () => { const id = "s" + Math.random().toString(36).slice(2, 8); board.scenes.push({ id, name: "", seconds: 30, widgets: [] }); cur = board.scenes.length - 1; sel = null; draw(); scenesUi(); save(); }); row.append(add); }
+  const box = $("bScene"); box.replaceChildren(); const sc = scene();
+  if (board.scenes.length > 1) {
+    const n = mk("md-text-field", { label: "Name of this scene (optional)", value: sc.name, maxLength: 30 }); n.addEventListener("input", () => { sc.name = n.value; save(); });
+    const sec = opts("Show this scene for", { 5: "5 seconds", 10: "10 seconds", 20: "20 seconds", 30: "30 seconds", 60: "1 minute", 120: "2 minutes", 300: "5 minutes" }, String([5, 10, 20, 30, 60, 120, 300].includes(sc.seconds) ? sc.seconds : 30)); sec.addEventListener("change", () => { sc.seconds = +sec.value; save(); });
+    const rm = mk("md-button", { color: "text", textContent: "Remove this scene" }); rm.addEventListener("click", () => { board.scenes.splice(board.scenes.indexOf(sc), 1); cur = Math.max(0, cur - 1); sel = null; draw(); scenesUi(); save(); });
+    box.append(mk("p", { className: "sub", textContent: "With more than one scene, the TV page shows them in turn, with a fade between." }), n, sec, rm);
+  } else box.append(mk("p", { className: "sub small", textContent: "Add a second scene and the TV page will take turns, for example photos, then the news, then the weather." }));
 }
 
 // ---- weather
@@ -231,17 +281,17 @@ async function findEntities() {
 async function load() {
   try {
     const r = await api("board"), st = await api("state");
-    board = r.board; haSet = r.ha_token_set; sel = sel && board.widgets.some((w) => w.id === sel) ? sel : null; loaded = true;
+    board = r.board; haSet = r.ha_token_set; sel = sel && allWidgets().some((w) => w.id === sel) ? sel : null; cur = Math.min(cur, board.scenes.length - 1); loaded = true;
     $("bIdle").selected = st.tv.idle === "board";
-    draw(); weatherUi();
+    draw(); scenesUi(); weatherUi();
   } catch (e) { toast(e.message); }
 }
 $("bIdle").addEventListener("change", async (e) => { try { await api("settings", { tv: { idle: e.target.selected ? "board" : "clock" } }); toast(e.target.selected ? "The board shows when nothing is playing." : "The board is off."); } catch (er) { toast(er.message); } });
-const ps = $("bPresets"); for (const name of Object.keys(PRESETS)) { const b = document.createElement("md-button"); b.color = "tonal"; b.textContent = name; b.addEventListener("click", () => { board.widgets = PRESETS[name](); sel = null; draw(); save(); }); ps.append(b); }
+const ps = $("bPresets"); for (const name of Object.keys(PRESETS)) { const b = document.createElement("md-button"); b.color = "tonal"; b.textContent = name; b.addEventListener("click", () => { scene().widgets = PRESETS[name](); sel = null; draw(); save(); }); ps.append(b); }
 $("bAdd").addEventListener("click", () => {
-  const type = $("bType").value; if (board.widgets.length >= 12) return toast("That is enough widgets for one screen.");
-  const [w, h] = type === "clock" ? [4, 3] : type === "forecast" || type === "news" || type === "podcasts" || type === "photos" ? [4, 4] : [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, type === "clock" ? { ...CLOCK } : type === "text" ? { text: "Hello", size: 2 } : type === "forecast" ? { days: 5 } : type === "news" ? { feeds: [GNEWS.top()], count: 5 } : type === "podcasts" ? { feeds: [], count: 2 } : type === "photos" ? { folder: "", interval: 15, fit: "cover", shuffle: true } : {});
-  board.widgets.push(nw); sel = nw.id; draw(); save();
+  const type = $("bType").value; if (scene().widgets.length >= 12) return toast("That is enough widgets for one screen.");
+  const [w, h] = SIZE[type] || [3, 3], [x, y] = free(w, h), nw = W(type, x, y, w, h, DEFAULT_OPT[type]());
+  scene().widgets.push(nw); sel = nw.id; draw(); save();
 });
 $("wSource").addEventListener("change", () => { board.weather.source = $("wSource").value; weatherUi(); save(); });
 $("wUnit").addEventListener("change", () => { board.weather.unit = $("wUnit").value; save(); });

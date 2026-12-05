@@ -1800,12 +1800,13 @@ def clean_tv(d, base):
 # ---------------------------------------------------------------------------------------------------------------- the idle board (widgets on the TV page)
 # The Pi fetches everything the widgets show; the TV page only ever talks to this receiver. Addresses come from the owner (control page, key needed).
 BOARD_COLS, BOARD_ROWS = 12, 8
-WIDGET_TYPES = ("clock", "text", "weather", "forecast", "news", "podcasts", "photos")
+WIDGET_TYPES = ("clock", "text", "weather", "forecast", "news", "podcasts", "photos", "sun", "status", "countdown", "ha", "recent")
+MAX_SCENES = 6
 BOARD_DEFAULTS = {
-    "widgets": [
+    "scenes": [{"id": "s1", "name": "", "seconds": 30, "widgets": [
         {"id": "w1", "type": "clock", "x": 0, "y": 0, "w": 7, "h": 8, "opt": {"seconds": False, "h24": False, "date": True}},
         {"id": "w2", "type": "weather", "x": 7, "y": 0, "w": 5, "h": 8, "opt": {}},
-    ],
+    ]}],
     "weather": {"source": "open-meteo", "place": "", "lat": None, "lon": None, "unit": "c", "ha_url": "", "ha_entity": ""},
 }
 HTTP_LIMIT = 1_000_000
@@ -1829,47 +1830,82 @@ def clean_int(v, lo, hi, default=None):
     return max(lo, min(hi, int(v)))
 
 
+def board_widgets(b):
+    return [w for sc in b["scenes"] for w in sc["widgets"]]
+
+
+def clean_widgets(lst, seen, used):
+    """The widgets of one scene. `seen` (widget ids) and `used` (feeds, a one-item list) are shared by all scenes, so ids are unique and the feed limit is for the whole board."""
+    ws = []
+    for w in lst[:12]:
+        if not isinstance(w, dict) or w.get("type") not in WIDGET_TYPES:
+            continue
+        wid = re.sub(r"[^a-z0-9]", "", str(w.get("id", "")).lower())[:12] or "w" + secrets.token_hex(3)
+        if wid in seen:
+            wid += secrets.token_hex(2)
+        seen.add(wid)
+        x, y = clean_int(w.get("x"), 0, BOARD_COLS - 1), clean_int(w.get("y"), 0, BOARD_ROWS - 1)
+        o = w.get("opt") if isinstance(w.get("opt"), dict) else {}
+        opt = {}
+        if w["type"] == "clock":
+            opt = {"seconds": o.get("seconds") is True, "h24": o.get("h24") is True, "date": o.get("date") is not False}
+        elif w["type"] == "text":
+            opt = {"text": re.sub(r"[\x00-\x1f<>]", "", str(o.get("text", "")))[:200], "size": clean_int(o.get("size"), 1, 3, 2)}
+        elif w["type"] == "forecast":
+            opt = {"days": clean_int(o.get("days"), 2, 5, 5)}
+        elif w["type"] == "photos":
+            f = o.get("folder")
+            opt = {"folder": f if isinstance(f, str) and f.startswith("/") and "\x00" not in f and len(f) <= 300 else "", "interval": clean_int(o.get("interval"), 3, 300, 15),
+                   "fit": "contain" if o.get("fit") == "contain" else "cover", "shuffle": o.get("shuffle") is not False}
+        elif w["type"] in ("news", "podcasts"):
+            fs = []
+            for u in (o.get("feeds") if isinstance(o.get("feeds"), list) else [])[:20]:
+                sp = urllib.parse.urlsplit(u.strip()) if isinstance(u, str) else None
+                if sp and sp.scheme in ("http", "https") and sp.netloc and len(u.strip()) <= 400 and u.strip() not in fs and not re.search(r"[\x00-\x20<>\"]", u.strip()):
+                    fs.append(u.strip())
+            fs = fs[:4]
+            opt = {"feeds": fs, "count": clean_int(o.get("count"), 1, 8, 5 if w["type"] == "news" else 2)}
+        elif w["type"] == "countdown":
+            dt = o.get("date")
+            try:
+                ok = isinstance(dt, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt) and datetime.date.fromisoformat(dt)
+            except ValueError:
+                ok = False
+            opt = {"label": re.sub(r"[\x00-\x1f<>]", "", str(o.get("label", "")))[:40], "date": dt if ok else ""}
+        elif w["type"] == "ha":
+            ids = []
+            for e in (o.get("entities") if isinstance(o.get("entities"), list) else [])[:20]:
+                if isinstance(e, str) and re.fullmatch(r"[a-z_]+\.[a-z0-9_]{1,80}", e) and e not in ids:
+                    ids.append(e)
+            opt = {"entities": ids[:6]}
+        elif w["type"] == "recent":
+            opt = {"count": clean_int(o.get("count"), 3, 8, 5)}
+        ws.append({"id": wid, "type": w["type"], "x": x, "y": y, "w": clean_int(w.get("w"), 1, BOARD_COLS - x, 3), "h": clean_int(w.get("h"), 1, BOARD_ROWS - y, 3), "opt": opt})
+    # no more than MAX_FEEDS feeds on the whole board
+    for w in ws:
+        if "feeds" in w["opt"]:
+            w["opt"]["feeds"] = w["opt"]["feeds"][: max(0, MAX_FEEDS - used[0])]
+            used[0] += len(w["opt"]["feeds"])
+    return ws
+
+
 def clean_board(d, base):
     out = json.loads(json.dumps(base))
     if not isinstance(d, dict):
         return out
-    if isinstance(d.get("widgets"), list):
-        ws, seen = [], set()
-        for w in d["widgets"][:12]:
-            if not isinstance(w, dict) or w.get("type") not in WIDGET_TYPES:
+    sc = d["scenes"] if isinstance(d.get("scenes"), list) else [{"widgets": d["widgets"]}] if isinstance(d.get("widgets"), list) else None  # a board from before scenes is one scene
+    if sc is not None:
+        scenes, seen, used, sids = [], set(), [0], set()
+        for s in sc[:MAX_SCENES]:
+            if not isinstance(s, dict):
                 continue
-            wid = re.sub(r"[^a-z0-9]", "", str(w.get("id", "")).lower())[:12] or "w" + secrets.token_hex(3)
-            if wid in seen:
-                wid += secrets.token_hex(2)
-            seen.add(wid)
-            x, y = clean_int(w.get("x"), 0, BOARD_COLS - 1), clean_int(w.get("y"), 0, BOARD_ROWS - 1)
-            o = w.get("opt") if isinstance(w.get("opt"), dict) else {}
-            opt = {}
-            if w["type"] == "clock":
-                opt = {"seconds": o.get("seconds") is True, "h24": o.get("h24") is True, "date": o.get("date") is not False}
-            elif w["type"] == "text":
-                opt = {"text": re.sub(r"[\x00-\x1f<>]", "", str(o.get("text", "")))[:200], "size": clean_int(o.get("size"), 1, 3, 2)}
-            elif w["type"] == "forecast":
-                opt = {"days": clean_int(o.get("days"), 2, 5, 5)}
-            elif w["type"] == "photos":
-                f = o.get("folder")
-                opt = {"folder": f if isinstance(f, str) and f.startswith("/") and "\x00" not in f and len(f) <= 300 else "", "interval": clean_int(o.get("interval"), 3, 300, 15),
-                       "fit": "contain" if o.get("fit") == "contain" else "cover", "shuffle": o.get("shuffle") is not False}
-            elif w["type"] in ("news", "podcasts"):
-                fs = []
-                for u in (o.get("feeds") if isinstance(o.get("feeds"), list) else [])[:20]:
-                    sp = urllib.parse.urlsplit(u.strip()) if isinstance(u, str) else None
-                    if sp and sp.scheme in ("http", "https") and sp.netloc and len(u.strip()) <= 400 and u.strip() not in fs and not re.search(r"[\x00-\x20<>\"]", u.strip()):
-                        fs.append(u.strip())
-                fs = fs[:4]
-                opt = {"feeds": fs, "count": clean_int(o.get("count"), 1, 8, 5 if w["type"] == "news" else 2)}
-            ws.append({"id": wid, "type": w["type"], "x": x, "y": y, "w": clean_int(w.get("w"), 1, BOARD_COLS - x, 3), "h": clean_int(w.get("h"), 1, BOARD_ROWS - y, 3), "opt": opt})
-        used = 0  # no more than MAX_FEEDS feeds on the whole board
-        for w in ws:
-            if "feeds" in w["opt"]:
-                w["opt"]["feeds"] = w["opt"]["feeds"][: max(0, MAX_FEEDS - used)]
-                used += len(w["opt"]["feeds"])
-        out["widgets"] = ws
+            sid = re.sub(r"[^a-z0-9]", "", str(s.get("id", "")).lower())[:12] or "s" + secrets.token_hex(3)
+            if sid in sids:
+                sid += secrets.token_hex(2)
+            sids.add(sid)
+            scenes.append({"id": sid, "name": re.sub(r"[\x00-\x1f<>]", "", str(s.get("name", "")))[:30], "seconds": clean_int(s.get("seconds"), 5, 600, 30),
+                           "widgets": clean_widgets(s["widgets"] if isinstance(s.get("widgets"), list) else [], seen, used)})
+        out["scenes"] = scenes or [{"id": "s1", "name": "", "seconds": 30, "widgets": []}]
     wc = d.get("weather")
     if isinstance(wc, dict):
         o = out["weather"]
@@ -1923,14 +1959,14 @@ def ha_get(url, token, path):
     return http_json(url.rstrip("/") + path, {"Authorization": "Bearer " + token}, timeout=6)
 
 
-def ha_entities(url, token):
+def ha_entities(url, token, everything=False):
     """The weather and temperature entities of a Home Assistant, for the picker."""
     out = []
     for s in ha_get(url, token, "/api/states"):
         eid, a = str(s.get("entity_id", "")), s.get("attributes") or {}
-        if eid.startswith("weather.") or (eid.startswith("sensor.") and a.get("device_class") == "temperature"):
+        if everything or eid.startswith("weather.") or (eid.startswith("sensor.") and a.get("device_class") == "temperature"):
             out.append({"id": eid, "name": str(a.get("friendly_name") or eid)[:80], "state": str(s.get("state"))[:30], "unit": str(a.get("unit_of_measurement") or "")[:8]})
-        if len(out) >= 100:
+        if len(out) >= (400 if everything else 100):
             break
     return sorted(out, key=lambda e: (not e["id"].startswith("weather."), e["name"].lower()))
 
@@ -2279,6 +2315,133 @@ class Photos:
             return None
 
 
+# ---- sun and moon (worked out here, no network), Pi status, Home Assistant tiles, recently played
+def sun_info(lat, lon, now=None):
+    """Sunrise, sunset and the moon for today, in this computer's local time. lat/lon in degrees. Sunrise equation; the moon from the mean cycle (good to about a day)."""
+    import math
+    now = now if now is not None else time.time()
+    lt = time.localtime(now)
+    noon = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 12, 0, 0, 0, 0, -1))
+    jd = noon / 86400 + 2440587.5
+    n = math.ceil(jd - 2451545.0 + 0.0008)
+    js = n - lon / 360
+    m = (357.5291 + 0.98560028 * js) % 360
+    mr = math.radians(m)
+    c = 1.9148 * math.sin(mr) + 0.02 * math.sin(2 * mr) + 0.0003 * math.sin(3 * mr)
+    lam = math.radians((m + c + 180 + 102.9372) % 360)
+    jt = 2451545.0 + js + 0.0053 * math.sin(mr) - 0.0069 * math.sin(2 * lam)
+    sd = math.sin(lam) * math.sin(math.radians(23.4397))
+    cd = math.cos(math.asin(sd))
+    x = (math.sin(math.radians(-0.833)) - math.sin(math.radians(lat)) * sd) / (math.cos(math.radians(lat)) * cd)
+    out = {"sunrise": None, "sunset": None, "daylight": None}
+    if abs(x) <= 1:
+        w = math.degrees(math.acos(x)) / 360
+        up, down = (jt - w - 2440587.5) * 86400, (jt + w - 2440587.5) * 86400
+        out = {"sunrise": time.strftime("%H:%M", time.localtime(up)), "sunset": time.strftime("%H:%M", time.localtime(down)), "daylight": int((down - up) / 60)}
+    else:
+        out["polar"] = "day" if x < -1 else "night"
+    phase = ((now / 86400 + 2440587.5 - 2451550.26) % 29.530588853) / 29.530588853
+    names = ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous", "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"]
+    out["moon"] = {"phase": round(phase, 3), "name": names[int(phase * 8 + 0.5) % 8], "lit": round((1 - math.cos(2 * math.pi * phase)) / 2 * 100)}
+    return out
+
+
+def status_info():
+    """What a Raspberry Pi owner wants to glance at. Every part is optional: a computer without it just leaves it out."""
+    out = {}
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            out["temp"] = round(int(f.read().strip()) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        out["load"] = round(os.getloadavg()[0], 2)
+        out["cpus"] = os.cpu_count() or 1
+    except OSError:
+        pass
+    try:
+        with open("/proc/meminfo") as f:
+            mi = {l.split(":")[0]: int(l.split()[1]) for l in f if ":" in l and l.split()[1:2]}
+        out["mem"] = round(100 * (1 - mi["MemAvailable"] / mi["MemTotal"]))
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
+        pass
+    try:
+        with open("/proc/uptime") as f:
+            out["uptime"] = int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        du = shutil.disk_usage("/")
+        out["disk"] = round(100 * du.used / du.total)
+    except OSError:
+        pass
+    try:  # the address other computers use to reach this one (nothing is sent)
+        so = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        so.connect(("10.255.255.255", 1))
+        out["ip"] = so.getsockname()[0]
+        so.close()
+    except OSError:
+        pass
+    return out
+
+
+class HaStates:
+    """The state of a few Home Assistant entities, looked at again every 30 seconds while they are on screen."""
+    TTL = 30
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cache, self.sig, self.busy = {}, None, False
+
+    def get(self, url, token, ids):
+        if not (url and token and ids):
+            return {"tiles": {}, "error": "Set the Home Assistant address and token on the Board tab, under Weather." if ids else ""}
+        sig = (url, token)
+        with self.lock:
+            if sig != self.sig:
+                self.cache, self.sig = {}, sig
+            for k in list(self.cache):
+                if k not in ids:
+                    del self.cache[k]
+            todo = [i for i in ids if time.time() - self.cache.get(i, {}).get("at", 0) > self.TTL]
+            if todo and not self.busy:
+                self.busy = True
+                threading.Thread(target=self._fetch, args=(url, token, todo, sig), daemon=True).start()
+            tiles = {i: {k: v for k, v in self.cache[i].items() if k != "at"} for i in ids if i in self.cache}
+        return {"tiles": tiles, "error": ""}
+
+    def _fetch(self, url, token, ids, sig):
+        got = {}
+        for i in ids:
+            try:
+                s = ha_get(url, token, "/api/states/" + urllib.parse.quote(i))
+                a = s.get("attributes") or {}
+                got[i] = {"name": feed_text(a.get("friendly_name") or i, 40), "state": feed_text(str(s.get("state")), 30), "unit": feed_text(a.get("unit_of_measurement"), 8), "at": time.time()}
+            except Exception as e:
+                got[i] = {"name": i, "state": "unavailable", "unit": "", "error": (str(e) or e.__class__.__name__)[:60], "at": time.time()}
+        with self.lock:
+            self.busy = False
+            if sig == self.sig:
+                self.cache.update(got)
+
+
+class Recent:
+    """The songs played lately (this receiver only remembers them in memory), newest first."""
+
+    def __init__(self, player):
+        self.player, self.items, self.last = player, collections.deque(maxlen=12), None
+
+    def look(self):
+        a = self.player.about()
+        key = (a["title"], a["artist"]) if a["has_track"] else None
+        if key and key != self.last:
+            self.items.appendleft({"title": feed_text(a["title"], 120), "artist": feed_text(a["artist"], 80), "ts": int(time.time())})
+        self.last = key  # None while nothing plays, so the same song played again later counts again
+
+    def list(self, n):
+        return list(self.items)[:n]
+
+
 def load_web():
     try:
         with open(WEB_FILE) as f:
@@ -2366,6 +2529,9 @@ class Web:
         self.weather = Weather()
         self.feeds = Feeds()
         self.photos = Photos()
+        self.hastates = HaStates()
+        self.recent = Recent(ctx["player"])
+        self.status_at, self.status = 0, {}
         self.bt = BtJob()
         self.fails = {}
         self.lock = threading.Lock()
@@ -2391,6 +2557,15 @@ class Web:
 
     def start(self):
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self._watch_recent, daemon=True).start()
+
+    def _watch_recent(self):
+        while True:
+            try:
+                self.recent.look()
+            except Exception:
+                pass
+            time.sleep(2)
 
     def stop(self):
         self.httpd.shutdown()
@@ -2508,7 +2683,7 @@ class Web:
                 self.fail(ip)
                 return self.reply(h, 401, {"error": "Key needed."})
             wid = (qs.get("w") or [""])[0]
-            folder = next((w["opt"]["folder"] for w in st["board"]["widgets"] if w["id"] == wid and w["type"] == "photos"), None)
+            folder = next((w["opt"]["folder"] for w in board_widgets(st["board"]) if w["id"] == wid and w["type"] == "photos"), None)
             if folder is None:
                 return self.reply(h, 404, {"error": "Not found."})
             if path == "/api/photolist":
@@ -2574,15 +2749,30 @@ class Web:
         out = {"device": self.ctx["dev"]["name"], "tv": t, "now": {k: a[k] for k in ("title", "artist", "album", "cover", "playing", "pos", "dur", "has_track")}}
         if t["idle"] == "board" and not a["has_track"]:  # the board is only sent (and the weather only fetched) while it is on screen
             b = self.settings["board"]
-            out["board"] = {"widgets": [{**w, "opt": {k: v for k, v in w["opt"].items() if k != "folder"}} for w in b["widgets"]]}  # the page never learns where a folder is
-            if any(w["type"] in ("weather", "forecast") for w in b["widgets"]):
-                out["weather"] = self.weather.get(b["weather"], self.settings.get("ha_token", ""))
-            urls = [u for w in b["widgets"] for u in w["opt"].get("feeds", [])]
+            allw = board_widgets(b)
+            out["board"] = {"scenes": [{**sc, "widgets": [{**w, "opt": {k: v for k, v in w["opt"].items() if k != "folder"}} for w in sc["widgets"]]} for sc in b["scenes"]]}  # the page never learns where a folder is
+            has = lambda *types: any(w["type"] in types for w in allw)
+            token, wc = self.settings.get("ha_token", ""), b["weather"]
+            if has("weather", "forecast"):
+                out["weather"] = self.weather.get(wc, token)
+            urls = [u for w in allw for u in w["opt"].get("feeds", [])]
             if urls:
                 out["feeds"] = self.feeds.get(list(dict.fromkeys(urls)))
-            ph = {w["id"]: self.photos.get(w["opt"]["folder"]) for w in b["widgets"] if w["type"] == "photos"}
+            ph = {w["id"]: self.photos.get(w["opt"]["folder"]) for w in allw if w["type"] == "photos"}
             if ph:
                 out["photos"] = {k: {"count": len(v["names"]), "rev": v["rev"], "error": v["error"]} for k, v in ph.items()}
+            if has("sun"):
+                out["sun"] = sun_info(wc["lat"], wc["lon"]) if wc["lat"] is not None and wc["lon"] is not None else {"error": "Choose a place under Weather on the Board tab."}
+            if has("status"):
+                if time.time() - self.status_at > 5:
+                    self.status, self.status_at = status_info(), time.time()
+                out["status"] = {**self.status, "name": self.ctx["dev"]["name"]}
+            ids = list(dict.fromkeys(e for w in allw if w["type"] == "ha" for e in w["opt"]["entities"]))
+            if ids:
+                out["ha"] = self.hastates.get(wc["ha_url"], token, ids)
+            n = max([w["opt"]["count"] for w in allw if w["type"] == "recent"] or [0])
+            if n:
+                out["recent"] = self.recent.list(n)
         return out
 
     def api(self, method, path, body):
@@ -2662,7 +2852,7 @@ class Web:
             if not url or not token:
                 return 400, {"error": "Enter the Home Assistant address and a token first."}
             try:
-                return 200, {"entities": ha_entities(url, token.strip())}
+                return 200, {"entities": ha_entities(url, token.strip(), body.get("all") is True)}
             except urllib.error.HTTPError as e:
                 return 400, {"error": "Home Assistant said no (%d). Check the token." % e.code if e.code in (401, 403) else "Home Assistant answered with an error (%d)." % e.code}
             except (OSError, ValueError) as e:

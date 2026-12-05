@@ -44,12 +44,12 @@ class CleanTests(unittest.TestCase):
     def test_defaults_when_garbage(self):
         for junk in (None, 5, "x", [], {"widgets": "no"}, {"widgets": [1, None, {"type": "evil"}]}):
             b = self.clean(junk)
-            self.assertTrue(all(w["type"] in self.a.WIDGET_TYPES for w in b["widgets"]))
-        self.assertEqual(self.clean({"widgets": [1, {"type": "evil"}]})["widgets"], [])
+            self.assertTrue(all(w["type"] in self.a.WIDGET_TYPES for w in b["scenes"][0]["widgets"]))
+        self.assertEqual(self.clean({"widgets": [1, {"type": "evil"}]})["scenes"][0]["widgets"], [])
 
     def test_widgets_are_clamped_to_the_grid(self):
         b = self.clean({"widgets": [{"id": "a", "type": "clock", "x": 99, "y": -5, "w": 99, "h": 0, "opt": {"seconds": True}}, {"type": "text", "x": 2, "y": 2, "w": 3.7, "h": True, "opt": {"text": "<b>hi\x00</b>", "size": 9}}]})
-        c, t = b["widgets"]
+        c, t = b["scenes"][0]["widgets"]
         self.assertEqual((c["x"], c["y"]), (11, 0))
         self.assertTrue(c["x"] + c["w"] <= 12 and c["y"] + c["h"] <= 8 and c["w"] >= 1 and c["h"] >= 1)
         self.assertTrue(c["opt"]["seconds"] and not c["opt"]["h24"] and c["opt"]["date"])
@@ -58,12 +58,12 @@ class CleanTests(unittest.TestCase):
 
     def test_ids_are_unique_and_plain(self):
         b = self.clean({"widgets": [{"id": "<x>", "type": "weather"}, {"id": "a", "type": "weather"}, {"id": "a", "type": "weather"}]})
-        ids = [w["id"] for w in b["widgets"]]
+        ids = [w["id"] for w in b["scenes"][0]["widgets"]]
         self.assertEqual(len(set(ids)), 3)
         self.assertTrue(all(i.isalnum() for i in ids))
 
     def test_at_most_twelve(self):
-        self.assertEqual(len(self.clean({"widgets": [{"type": "clock"}] * 40})["widgets"]), 12)
+        self.assertEqual(len(self.clean({"widgets": [{"type": "clock"}] * 40})["scenes"][0]["widgets"]), 12)
 
     def test_weather_settings(self):
         b = self.clean({"weather": {"source": "homeassistant", "unit": "f", "lat": 52.5, "lon": 13.4, "place": "Berlin<>", "ha_url": "http://ha.local:8123/", "ha_entity": "weather.home"}})["weather"]
@@ -254,7 +254,7 @@ class WebBoardTests(unittest.TestCase):
         st, d = self.req("POST", "/api/board", {"board": {"widgets": [{"type": "clock", "x": 1, "y": 1, "w": 4, "h": 3}], "weather": {"unit": "f"}}})
         self.assertEqual(st, 200)
         self.assertEqual(d["board"]["weather"]["unit"], "f")
-        self.assertEqual(self.a.load_web()["board"]["widgets"][0]["w"], 4)  # remembered on disk
+        self.assertEqual(self.a.load_web()["board"]["scenes"][0]["widgets"][0]["w"], 4)  # remembered on disk
         self.assertEqual(self.req("GET", "/api/board")[1]["board"], d["board"])
 
     def test_board_is_locked_to_the_owner(self):
@@ -282,7 +282,7 @@ class WebBoardTests(unittest.TestCase):
         self.assertNotIn("board", self.req("GET", "/api/display", key="display")[1])  # idle is "clock"
         self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
         d = self.req("GET", "/api/display", key="display")[1]
-        self.assertEqual(d["board"]["widgets"][0]["type"], "weather")
+        self.assertEqual(d["board"]["scenes"][0]["widgets"][0]["type"], "weather")
         for _ in range(100):
             d = self.req("GET", "/api/display", key="display")[1]
             if d["weather"]["data"]:
@@ -416,14 +416,14 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(fe.cache, {})  # feeds no longer on the board are forgotten
 
     def test_clean_feeds(self):
-        c = lambda o, t="news": self.a.clean_board({"widgets": [{"type": t, "opt": o}]}, self.a.BOARD_DEFAULTS)["widgets"][0]["opt"]
+        c = lambda o, t="news": self.a.clean_board({"widgets": [{"type": t, "opt": o}]}, self.a.BOARD_DEFAULTS)["scenes"][0]["widgets"][0]["opt"]
         o = c({"feeds": ["http://a/1", "https://a/2", "https://a/2", "file:///etc/passwd", "javascript:x", 5, "https://a/3 x", "https://a/4", "https://a/5"], "count": 99})
         self.assertEqual(o["feeds"], ["http://a/1", "https://a/2", "https://a/4", "https://a/5"])
         self.assertEqual(o["count"], 8)
         self.assertEqual(c({}, "podcasts"), {"feeds": [], "count": 2})
         ws = [{"type": "news", "opt": {"feeds": ["http://a/%d" % i for i in range(4)]}} for _ in range(4)]
         b = self.a.clean_board({"widgets": ws}, self.a.BOARD_DEFAULTS)
-        self.assertEqual(sum(len(w["opt"]["feeds"]) for w in b["widgets"]), 8)
+        self.assertEqual(sum(len(w["opt"]["feeds"]) for w in b["scenes"][0]["widgets"]), 8)
 
 
 class WebFeedTests(WebBoardTests):
@@ -538,7 +538,7 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual([p for p in self.a.photo_places(os.path.join(self.dir, "none")) if p["kind"] == "usb"], [])
 
     def test_clean_photos(self):
-        c = lambda o: self.a.clean_board({"widgets": [{"type": "photos", "opt": o}]}, self.a.BOARD_DEFAULTS)["widgets"][0]["opt"]
+        c = lambda o: self.a.clean_board({"widgets": [{"type": "photos", "opt": o}]}, self.a.BOARD_DEFAULTS)["scenes"][0]["widgets"][0]["opt"]
         self.assertEqual(c({}), {"folder": "", "interval": 15, "fit": "cover", "shuffle": True})
         self.assertEqual(c({"folder": "/media/pi/x", "interval": 1, "fit": "contain", "shuffle": False}), {"folder": "/media/pi/x", "interval": 3, "fit": "contain", "shuffle": False})
         self.assertEqual(c({"folder": "relative", "interval": 9999, "fit": "evil"}), {"folder": "", "interval": 300, "fit": "cover", "shuffle": True})
@@ -597,6 +597,216 @@ class WebPhotoTests(WebBoardTests):
         self.assertEqual(self.req("POST", "/api/folders", {"path": "/etc"})[0], 400)
         self.assertEqual(self.req("POST", "/api/folders", {}, key="display")[0], 401)
         self.assertEqual(self.req("POST", "/api/folders", {})[0], 200)
+
+
+class SceneTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="boardtest-")
+        cls.a = load_agent(cls.dir)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def clean(self, d):
+        return self.a.clean_board(d, self.a.BOARD_DEFAULTS)
+
+    def test_default_is_one_scene(self):
+        b = self.clean(None)
+        self.assertEqual(len(b["scenes"]), 1)
+        self.assertEqual([w["type"] for w in b["scenes"][0]["widgets"]], ["clock", "weather"])
+
+    def test_a_board_from_before_scenes_becomes_one_scene(self):
+        b = self.clean({"widgets": [{"type": "text", "opt": {"text": "hi"}}]})
+        self.assertEqual(len(b["scenes"]), 1)
+        self.assertEqual(b["scenes"][0]["widgets"][0]["opt"]["text"], "hi")
+        with open(self.a.WEB_FILE, "w") as f:  # and the same when it is read from disk at start
+            json.dump({"access": "a" * 30, "display": "d" * 30, "board": {"widgets": [{"type": "clock"}]}}, f)
+        self.assertEqual(self.a.load_web()["board"]["scenes"][0]["widgets"][0]["type"], "clock")
+
+    def test_scenes_are_cleaned(self):
+        b = self.clean({"scenes": [{"id": "A<", "name": "Fotos<b>", "seconds": 1, "widgets": [{"type": "clock"}]}, {"name": "x" * 99, "seconds": 99999, "widgets": "no"}, 5, None]})
+        self.assertEqual(len(b["scenes"]), 2)
+        self.assertEqual((b["scenes"][0]["name"], b["scenes"][0]["seconds"]), ("Fotosb", 5))
+        self.assertEqual((len(b["scenes"][1]["name"]), b["scenes"][1]["seconds"], b["scenes"][1]["widgets"]), (30, 600, []))
+        self.assertEqual(len({sc["id"] for sc in b["scenes"]}), 2)
+
+    def test_at_most_six_scenes_and_never_none(self):
+        self.assertEqual(len(self.clean({"scenes": [{}] * 20})["scenes"]), 6)
+        b = self.clean({"scenes": []})
+        self.assertEqual(len(b["scenes"]), 1)
+        self.assertEqual(b["scenes"][0]["widgets"], [])
+
+    def test_widget_ids_are_unique_across_scenes_and_feeds_limited_for_the_board(self):
+        sc = [{"widgets": [{"id": "same", "type": "news", "opt": {"feeds": ["http://a/%d" % i for i in range(4)]}}]} for _ in range(4)]
+        b = self.clean({"scenes": sc})
+        ids = [w["id"] for s in b["scenes"] for w in s["widgets"]]
+        self.assertEqual(len(set(ids)), 4)
+        self.assertEqual(sum(len(w["opt"]["feeds"]) for s in b["scenes"] for w in s["widgets"]), 8)
+
+    def test_new_widget_options(self):
+        c = lambda t, o: self.clean({"widgets": [{"type": t, "opt": o}]})["scenes"][0]["widgets"][0]["opt"]
+        self.assertEqual(c("countdown", {"label": "Trip<>", "date": "2027-02-30"}), {"label": "Trip", "date": ""})  # not a real date
+        self.assertEqual(c("countdown", {"label": "Trip", "date": "2027-02-28"}), {"label": "Trip", "date": "2027-02-28"})
+        self.assertEqual(c("ha", {"entities": ["light.kitchen", "light.kitchen", "../x", 5, "sensor.t"] + ["sensor.s%d" % i for i in range(9)]})["entities"][:3], ["light.kitchen", "sensor.t", "sensor.s0"])
+        self.assertEqual(len(c("ha", {"entities": ["sensor.s%d" % i for i in range(9)]})["entities"]), 6)
+        self.assertEqual(c("recent", {"count": 99}), {"count": 8})
+        self.assertEqual(c("sun", {"x": 1}), {})
+
+
+class ExtrasTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="boardtest-")
+        self.a = load_agent(self.dir)
+        self.old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+
+    def tearDown(self):
+        if self.old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self.old_tz
+        time.tzset()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def at(self, y, m, d, h=12):
+        return time.mktime((y, m, d, h, 0, 0, 0, 0, -1))
+
+    def minutes(self, hhmm):
+        return int(hhmm[:2]) * 60 + int(hhmm[3:])
+
+    def test_sun_in_berlin(self):
+        # published values: 5 December 2026 sunrise about 07:55 and sunset about 15:51 (CET), the longest night near 21 December
+        r = self.a.sun_info(52.52, 13.405, self.at(2026, 12, 5))
+        self.assertLess(abs(self.minutes(r["sunrise"]) - (7 * 60 + 55)), 6)
+        self.assertLess(abs(self.minutes(r["sunset"]) - (15 * 60 + 51)), 6)
+        self.assertLess(abs(r["daylight"] - 476), 8)
+        s = self.a.sun_info(52.52, 13.405, self.at(2026, 6, 21))
+        self.assertLess(abs(self.minutes(s["sunrise"]) - (4 * 60 + 43)), 8)  # CEST
+        self.assertLess(abs(self.minutes(s["sunset"]) - (21 * 60 + 33)), 8)
+
+    def test_sun_far_south_and_polar(self):
+        r = self.a.sun_info(-33.87, 151.21, self.at(2026, 12, 5))  # Sydney: long summer day
+        self.assertGreater(r["daylight"], 14 * 60)
+        self.assertEqual(self.a.sun_info(78.2, 15.6, self.at(2026, 12, 21))["polar"], "night")  # Svalbard
+        self.assertEqual(self.a.sun_info(78.2, 15.6, self.at(2026, 6, 21))["polar"], "day")
+        self.assertIsNone(self.a.sun_info(78.2, 15.6, self.at(2026, 12, 21))["sunrise"])
+
+    def test_moon(self):
+        full = self.a.sun_info(0, 0, 948429600)["moon"]  # 21 Jan 2000 04:40 UTC, a full moon
+        self.assertEqual(full["name"], "Full moon")
+        self.assertGreater(full["lit"], 95)
+        new = self.a.sun_info(0, 0, 947182440 + 3600)["moon"]  # 6 Jan 2000 18:14 UTC, a new moon
+        self.assertEqual(new["name"], "New moon")
+        self.assertLess(new["lit"], 3)
+        quarter = self.a.sun_info(0, 0, 947182440 + 7.4 * 86400)["moon"]
+        self.assertEqual(quarter["name"], "First quarter")
+        self.assertTrue(0 <= quarter["phase"] < 0.5)
+
+    def test_status_is_made_only_of_what_exists(self):
+        s = self.a.status_info()
+        for k, v in s.items():
+            self.assertIn(k, ("temp", "load", "cpus", "mem", "uptime", "disk", "ip"))
+            self.assertTrue(isinstance(v, (int, float, str)))
+        if "mem" in s:
+            self.assertTrue(0 <= s["mem"] <= 100)
+        if "ip" in s:
+            self.assertRegex(s["ip"], r"^\d+\.\d+\.\d+\.\d+$")
+
+    def test_ha_states(self):
+        calls = []
+
+        def fake(url, token, path):
+            calls.append((url, token, path))
+            if path.endswith("sensor.bad"):
+                raise urllib.error.URLError("down")
+            return {"state": "21.5", "attributes": {"friendly_name": "Hall <b>", "unit_of_measurement": "\u00b0C"}}
+
+        self.a.ha_get = fake
+        h = self.a.HaStates()
+        self.assertIn("Set the Home Assistant", h.get("", "", ["sensor.t"])["error"])
+        self.assertEqual(h.get("", "", []), {"tiles": {}, "error": ""})
+        for _ in range(100):
+            r = h.get("http://ha:8123", "tok", ["sensor.t", "sensor.bad"])
+            if len(r["tiles"]) == 2:
+                break
+            time.sleep(0.02)
+        self.assertEqual(r["tiles"]["sensor.t"], {"name": "Hall", "state": "21.5", "unit": "\u00b0C"})
+        self.assertEqual(r["tiles"]["sensor.bad"]["state"], "unavailable")
+        n = len(calls)
+        h.get("http://ha:8123", "tok", ["sensor.t"])
+        time.sleep(0.1)
+        self.assertEqual(len(calls), n)  # cached for 30 seconds
+        self.assertEqual(set(h.get("http://ha:8123", "tok", ["sensor.t"])["tiles"]), {"sensor.t"})  # one no longer in use is forgotten
+
+    def test_recent(self):
+        p = self.a.Player("http://srv.test")
+        r = self.a.Recent(p)
+        r.look()
+        self.assertEqual(r.list(5), [])
+        for title in ("One", "One", "Two"):
+            p.track = {"id": "1", "url": "http://srv.test/a", "dur": 10.0, "title": title, "song": title, "artist": "A", "album": "", "cover": ""}
+            p.playing, p.base, p.t0 = True, 0.0, time.monotonic()
+            r.look()
+        self.assertEqual([i["title"] for i in r.list(5)], ["Two", "One"])  # newest first, no repeat of the same song
+        p.track = None
+        r.look()
+        p.track = {"id": "1", "url": "http://srv.test/a", "dur": 10.0, "title": "Two", "song": "Two", "artist": "A", "album": "", "cover": ""}
+        r.look()
+        self.assertEqual([i["title"] for i in r.list(5)], ["Two", "Two", "One"])  # played again after a stop: counts again
+        self.assertEqual(len(r.list(1)), 1)
+
+
+class WebExtrasTests(WebBoardTests):
+    def test_display_data_only_for_widgets_in_use_in_any_scene(self):
+        self.req("POST", "/api/board", {"board": {"scenes": [{"widgets": [{"type": "clock"}]}, {"widgets": [{"type": "sun", "w": 4, "h": 4}, {"type": "status"}, {"type": "recent", "opt": {"count": 4}}]}], "weather": {"lat": 52.5, "lon": 13.4}}})
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        d = self.req("GET", "/api/display", key="display")[1]
+        self.assertEqual(len(d["board"]["scenes"]), 2)
+        self.assertIn("sunrise", d["sun"])
+        self.assertIn("name", d["status"])
+        self.assertEqual(d["recent"], [])
+        self.assertNotIn("weather", d)
+        self.assertNotIn("ha", d)
+
+    def test_sun_without_a_place_says_so(self):
+        self.req("POST", "/api/board", {"board": {"scenes": [{"widgets": [{"type": "sun"}]}]}})
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        self.assertIn("place", self.req("GET", "/api/display", key="display")[1]["sun"]["error"])
+
+    def test_ha_tiles_use_the_saved_token_and_never_leak_it(self):
+        self.a.ha_get = lambda url, token, path: {"state": "on", "attributes": {"friendly_name": "Door"}}
+        self.req("POST", "/api/board", {"board": {"scenes": [{"widgets": [{"type": "ha", "opt": {"entities": ["binary_sensor.door"]}}]}], "weather": {"ha_url": "http://ha:8123"}}, "ha_token": "SECRETTOKEN"})
+        self.req("POST", "/api/settings", {"tv": {"idle": "board"}})
+        for _ in range(100):
+            d = self.req("GET", "/api/display", key="display")[1]
+            if d["ha"]["tiles"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(d["ha"]["tiles"]["binary_sensor.door"]["state"], "on")
+        self.assertNotIn("SECRETTOKEN", json.dumps(d))
+
+    def test_ha_entities_all(self):
+        self.answers["/api/states"] = [{"entity_id": "light.a", "state": "on", "attributes": {}}, {"entity_id": "weather.h", "state": "sunny", "attributes": {}}]
+        self.assertEqual(len(self.req("POST", "/api/ha/entities", {"url": "http://ha:8123", "token": "t", "all": True})[1]["entities"]), 2)
+        self.assertEqual(len(self.req("POST", "/api/ha/entities", {"url": "http://ha:8123", "token": "t"})[1]["entities"]), 1)
+
+    def test_photos_in_a_later_scene_are_served(self):
+        root = tempfile.mkdtemp(prefix="photoroot-")
+        open(root + "/a.jpg", "wb").write(b"J")
+        os.environ["UC_PHOTO_ROOTS"] = root
+        try:
+            self.req("POST", "/api/board", {"board": {"scenes": [{"widgets": [{"type": "clock"}]}, {"widgets": [{"id": "ph9", "type": "photos", "opt": {"folder": root}}]}]}})
+            c = http.client.HTTPConnection("127.0.0.1", self.web.port, timeout=5)
+            c.request("GET", "/api/photo?w=ph9&f=a.jpg", headers={"X-UC-Display": self.web.settings["display"]})
+            r = c.getresponse()
+            self.assertEqual((r.status, r.read()), (200, b"J"))
+            c.close()
+        finally:
+            os.environ.pop("UC_PHOTO_ROOTS", None)
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":
