@@ -483,7 +483,7 @@ async function audioProxy(req, res, link, id, u) {
   }
 }
 
-const PFP_DIR = new URL("./pfp-cache", import.meta.url).pathname;
+const PFP_DIR = process.env.PFP_DIR || new URL("./pfp-cache", import.meta.url).pathname; // the Docker image points this into /data
 fs.mkdirSync(PFP_DIR, { recursive: true, mode: 0o700 });
 function squareWebp(buf) { // centre crop, 96x96, WebP
   return new Promise((ok, bad) => {
