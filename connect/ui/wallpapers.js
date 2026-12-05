@@ -9,7 +9,8 @@ export const getWalls = () => walls;
 export function fillWallSelect(sel, value, noneLabel) {
   const opts = [["", noneLabel], ...walls.map((w, i) => [w.id, "Picture " + (i + 1)])];
   sel.replaceChildren(...opts.map(([v, label]) => { const o = mk("md-select-option"); o.value = v; const h = mk("div", { textContent: label }); h.slot = "headline"; o.append(h); return o; }));
-  sel.value = walls.some((w) => w.id === value) ? value : "";
+  const v = walls.some((w) => w.id === value) ? value : "";
+  sel.value = v; requestAnimationFrame(() => { sel.value = v; }); // again once the select has taken its new options, or it shows no text
 }
 
 // Big pictures are slow to send and to show: shrink them to 1920 pixels wide (JPEG) before they go up. Small ones go as they are.

@@ -12,6 +12,7 @@
 <script type="module" src="/ui/material.js"></script>
 <script type="module" src="/ui/app.js"></script>
 <script type="module" src="/ui/wallpapers.js"></script>
+<script type="module" src="/ui/fonts.js"></script>
 <script type="module" src="/ui/boardedit.js"></script>
 </head>
 <body>
@@ -127,6 +128,18 @@ python3 undertow-connect.py</pre>
         <div class="vol"><span class="sub">Dim</span><md-slider id="wDim" min="0" max="80" step="5" value="35" labeled aria-label="How much to darken the picture"></md-slider><span id="wDimText" class="time">35%</span></div>
       </div>
       <p class="sub small">Dimming keeps the text easy to read. While a song plays, the cover picture stays on screen; the wallpaper goes behind it (instead of the blurred cover).</p>
+    </md-card>
+    <md-card type="elevated">
+      <h2>Fonts</h2>
+      <p class="sub">Your own fonts for the TV page: <code>.ttf</code>, <code>.otf</code>, <code>.woff2</code>, or a collection (<code>.ttc</code>, <code>.otc</code>), which is split into its separate fonts. They are kept on this receiver (up to 24, 24 MB each). Big fonts, such as Chinese or Japanese ones, can be slow on a small computer.</p>
+      <div class="actions"><md-button id="fUp" color="filled">Add fonts</md-button><input id="fFile" type="file" accept=".ttf,.otf,.woff2,.ttc,.otc,font/ttf,font/otf,font/woff2,font/collection" multiple hidden><span id="fUpText" class="sub"></span></div>
+      <md-list id="fList"></md-list>
+      <p id="fNone" class="sub" hidden>No fonts yet.</p>
+      <div class="form">
+        <md-select id="fText" label="Font for the text"></md-select>
+        <md-select id="fClock" label="Font for the clock"></md-select>
+      </div>
+      <p class="sub small">Each board scene can have its own font too (Board tab). Only use fonts you may use: a font file is a copy of the font.</p>
     </md-card>
   </section>
 

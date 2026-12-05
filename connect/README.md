@@ -89,6 +89,14 @@ On the control page's **TV** tab you can change what is behind the text:
 
 Safety: only the owner (the control page's key) can add or delete pictures; the TV page can only read them. The type is decided from the picture's first bytes (SVG is refused, it can carry scripts). For the dynamic colors, the receiver fetches the cover of the song that is playing (and nothing else) and serves it from its own address, so the TV page may read its pixels.
 
+## 4c-2. Your own fonts
+
+The **Fonts** card on the TV tab takes `.ttf`, `.otf`, `.woff2` and font collections (`.ttc`, `.otc`). Browsers cannot load a collection, so the receiver splits it: each font inside becomes its own entry (named from the font's own name table), and the signature table is dropped because it would no longer match. Up to 24 fonts are kept in `~/.config/undertow-connect/fonts` (24 MB per upload, up to 12 fonts out of one collection).
+
+Pick one for the text and one for the clock (Default means the system font), and each board scene can have its own (Board tab). Until a font has loaded, the TV page keeps its normal font. A font that lacks a letter, such as Chinese characters, falls back to the system font for that letter.
+
+Safety: only the owner can add or delete fonts; the TV page can only read them. The type is read from the file's first bytes (not its name), the table directory is checked to lie inside the file, and fonts are only ever handed to the browser's font loader. Only use fonts you are allowed to use: the file is a copy of the font.
+
 ## 4d. "The receiver was updated" notice
 
 The pages remember which version of the page files they were loaded with. When the receiver is updated (it downloads fresh page files each time it starts), the control page shows a small toast with a *Refresh now* button, and the TV page shows one asking you to reload it. Toasts follow the look of [Sileo](https://github.com/hiaaryan/sileo) (a dark pill that springs in), written in plain CSS and JavaScript because Sileo itself needs React. Icons on the control page are [Kubai Icons](https://github.com/kubai087/kubai-icons) (layered, animated on hover), bundled into one local file (`ui/icons.js`, MIT).

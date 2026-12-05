@@ -187,7 +187,7 @@ let saveTimer;
 function saveTv() {
   tvBusy = true; clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    try { const r = await api("settings", { tv: { name: $("tvName").value, layout: $("tvLayout").value, theme: $("tvTheme").value, accent: $("tvAccent").value, bg: tvBgSet ? $("tvBg").value : "", dynamic: $("tvDynamic").selected, wall_dim: +$("wDim").value, wall_idle: $("wIdle").value, wall_cover: $("wCover").value, blur: $("tvBlur").selected, clock: $("tvClock").selected, idle: $("tvIdle").value } }); st.tv = r.tv; toast("Saved.", { kind: "ok" }); }
+    try { const r = await api("settings", { tv: { name: $("tvName").value, layout: $("tvLayout").value, theme: $("tvTheme").value, accent: $("tvAccent").value, bg: tvBgSet ? $("tvBg").value : "", dynamic: $("tvDynamic").selected, wall_dim: +$("wDim").value, wall_idle: $("wIdle").value, wall_cover: $("wCover").value, font: $("fText").value, font_clock: $("fClock").value, blur: $("tvBlur").selected, clock: $("tvClock").selected, idle: $("tvIdle").value } }); st.tv = r.tv; toast("Saved.", { kind: "ok" }); }
     catch (e) { toast(e.message); }
     tvBusy = false;
   }, 500);

@@ -1,6 +1,7 @@
 // The Board tab: presets, a grid you drag and resize widgets on, and the weather place. Text from the receiver always goes in with textContent.
 import { api, toast, $ } from "/ui/app.js";
 import { fillWallSelect } from "/ui/wallpapers.js";
+import { fillFontSelect } from "/ui/fonts.js";
 
 const COLS = 12, ROWS = 8;
 const NAMES = { clock: "Clock", text: "Text", weather: "Weather", forecast: "Forecast", news: "News", podcasts: "Podcasts", photos: "Photos", sun: "Sun and moon", status: "Pi status", countdown: "Countdown", ha: "Home Assistant", recent: "Recently played" };
@@ -247,10 +248,13 @@ function scenesUi() {
   const none = mk("md-button", { color: "text", textContent: "Default" }); none.addEventListener("click", () => { sc.bg.color = ""; col.value = "#0b0d12"; save(); });
   const crow = mk("label", { className: "row spread" }); crow.append("Background color of this scene", mk("span", { className: "row" }));
   crow.lastChild.append(col, none);
-  box.append(wsel, crow);
+  const fsel = mk("md-select", { label: "Font of this scene" }); fillFontSelect(fsel, sc.font, "Default (the TV tab's font)");
+  fsel.addEventListener("change", () => { sc.font = fsel.value; save(); });
+  box.append(wsel, crow, fsel);
 }
 
 document.addEventListener("uc-walls", () => { if (board) scenesUi(); });
+document.addEventListener("uc-fonts", () => { if (board) scenesUi(); });
 
 // ---- weather
 let hits = [], pick = null;

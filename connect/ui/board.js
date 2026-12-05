@@ -179,7 +179,7 @@
   let cfgKey = "", idx = 0, since = 0, shown = "", live = [], lastSeen = 0, switching = false;
   let curBg = null;
   function build(root, scenes, sc) {
-    curBg = sc.bg || null; live = []; root.replaceChildren();
+    curBg = { ...(sc.bg || {}), font: sc.font || "" }; live = []; root.replaceChildren();
     for (const w of sc.widgets) {
       const mk = RENDER[w.type]; if (!mk) continue;
       const part = mk(w), cell = el("section", "bw bw-" + w.type);

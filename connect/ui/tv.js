@@ -23,8 +23,19 @@
     if (id) { a.style.backgroundImage = "url(/api/wallpaper/" + id + q + ")"; a.classList.add("on"); } else a.classList.remove("on");
     b.classList.remove("on");
   }
+  // ---- fonts: loaded from the receiver, used once they are ready (until then the page keeps its normal font)
+  const fonts = {};
+  function font(id) {
+    if (!id || fonts[id] || !window.FontFace) return fonts[id] === "ok" ? "uc" + id : "";
+    fonts[id] = "loading";
+    new FontFace("uc" + id, "url(/api/font/" + id + q + ")").load().then((f) => { document.fonts.add(f); fonts[id] = "ok"; }).catch(() => { fonts[id] = "bad"; });
+    return "";
+  }
+  const stack = (id) => (id && fonts[id] === "ok" ? '"uc' + id + '", system-ui, sans-serif' : "");
   function scene(t, n, board) {
     const root = document.documentElement, sb = board && window.UCBoard ? window.UCBoard.bg() : null, playing = n.has_track;
+    const fid = (sb && sb.font) || t.font, cid = t.font_clock || fid; font(fid); font(cid);
+    for (const [k, v] of [["--font", stack(fid)], ["--font-clock", stack(cid)]]) v ? root.style.setProperty(k, v) : root.style.removeProperty(k);
     const wall = sb && sb.wall ? sb.wall : board || !playing ? (t.wall_idle || "") : (t.wall_cover || "");
     setWall(wall);
     $("wallShade").style.opacity = wall ? t.wall_dim / 100 : 0;

@@ -31,6 +31,7 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -55,8 +56,9 @@ WEB_FILE = os.path.join(CONFIG_DIR, "web.json")
 CACHE_DIR = os.path.join(CONFIG_DIR, "cache")  # songs downloaded ahead of a shared start
 UI_CACHE = os.path.join(CONFIG_DIR, "ui")
 WALL_DIR = os.path.join(CONFIG_DIR, "wallpapers")  # pictures uploaded for the TV page
+FONT_DIR = os.path.join(CONFIG_DIR, "fonts")  # fonts uploaded for the TV page
 WEB_PORT = 8765
-UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "board.js", "board.css", "boardedit.js", "material.js", "toast.js", "toast.css", "icons.js", "palette.js", "wallpapers.js")  # the web pages, served by your Undertow and cached here
+UI_FILES = ("index.html", "app.js", "app.css", "tv.html", "tv.css", "tv.js", "board.js", "board.css", "boardedit.js", "material.js", "toast.js", "toast.css", "icons.js", "palette.js", "wallpapers.js", "fonts.js")  # the web pages, served by your Undertow and cached here
 MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 SINK_RE = re.compile(r"^[A-Za-z0-9_.:+\-]{1,200}$")
 
@@ -1782,7 +1784,7 @@ class DlnaControl:
 
 
 TV_DEFAULTS = {"name": "", "layout": "big", "theme": "dark", "accent": "#7aa2ff", "blur": True, "clock": True, "idle": "clock", "board_always": False, "lyrics": False,
-               "bg": "", "dynamic": False, "wall_idle": "", "wall_cover": "", "wall_dim": 35}
+               "bg": "", "dynamic": False, "wall_idle": "", "wall_cover": "", "wall_dim": 35, "font": "", "font_clock": ""}
 WALL_ID = re.compile(r"^[0-9a-f]{12}$")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -1808,7 +1810,7 @@ def clean_tv(d, base):
         out["bg"] = d["bg"]
     if isinstance(d.get("dynamic"), bool):
         out["dynamic"] = d["dynamic"]
-    for k in ("wall_idle", "wall_cover"):
+    for k in ("wall_idle", "wall_cover", "font", "font_clock"):
         if isinstance(d.get(k), str) and (d[k] == "" or WALL_ID.match(d[k])):
             out[k] = d[k]
     if "wall_dim" in d:
@@ -1930,6 +1932,7 @@ def clean_board(d, base):
                 sid += secrets.token_hex(2)
             sids.add(sid)
             scenes.append({"id": sid, "name": re.sub(r"[\x00-\x1f<>]", "", str(s.get("name", "")))[:30], "seconds": clean_int(s.get("seconds"), 5, 600, 30), "bg": clean_bg(s.get("bg")),
+                           "font": s["font"] if isinstance(s.get("font"), str) and WALL_ID.match(s["font"]) else "",
                            "widgets": clean_widgets(s["widgets"] if isinstance(s.get("widgets"), list) else [], seen, used)})
         out["scenes"] = scenes or [{"id": "s1", "name": "", "seconds": 30, "widgets": []}]
     wc = d.get("weather")
@@ -2544,6 +2547,170 @@ class Wallpapers:
         return gone
 
 
+# ---------------------------------------------------------------------------------------------------------------- fonts (uploaded for the TV page; .ttc/.otc collections are split into single fonts, browsers cannot load a collection)
+FONT_TYPES = {"ttf": "font/ttf", "otf": "font/otf", "woff2": "font/woff2"}
+FONT_MAX_BYTES, FONT_MAX_COUNT, FONT_MAX_FACES = 24_000_000, 24, 12
+SFNT_MAGIC = {b"\x00\x01\x00\x00": "ttf", b"true": "ttf", b"OTTO": "otf"}
+
+
+def sfnt_tables(data, off=0):
+    """The table directory of the font that starts at `off`: [(tag, offset, length)]. Every table must lie inside the file."""
+    if off < 0 or off + 12 > len(data):
+        raise ValueError("That font file is damaged.")
+    n = int.from_bytes(data[off + 4:off + 6], "big")
+    if not 1 <= n <= 64 or off + 12 + 16 * n > len(data):
+        raise ValueError("That font file is damaged.")
+    out = []
+    for i in range(n):
+        e = off + 12 + 16 * i
+        tag, o, ln = data[e:e + 4], int.from_bytes(data[e + 8:e + 12], "big"), int.from_bytes(data[e + 12:e + 16], "big")
+        if o + ln > len(data):
+            raise ValueError("That font file is damaged.")
+        out.append((tag, o, ln))
+    return out
+
+
+def font_name(data, tables):
+    """The font's own name (full name, else family and style) from its name table, or ''."""
+    t = next(((o, ln) for tag, o, ln in tables if tag == b"name"), None)
+    if not t or t[1] < 6:
+        return ""
+    o, ln = t
+    count, base = int.from_bytes(data[o + 2:o + 4], "big"), int.from_bytes(data[o + 4:o + 6], "big")
+    found = {}
+    for i in range(min(count, 400)):
+        r = o + 6 + 12 * i
+        if r + 12 > o + ln:
+            break
+        plat, _enc, _lang, nid, size, so = (int.from_bytes(data[r + k:r + k + 2], "big") for k in range(0, 12, 2))
+        if nid not in (1, 2, 4) or plat not in (1, 3) or base + so + size > ln:
+            continue
+        raw = data[o + base + so:o + base + so + size]
+        txt = raw.decode("utf-16-be", "ignore") if plat == 3 else raw.decode("latin-1")
+        found.setdefault((nid, plat), txt)
+    pick = found.get((4, 3)) or found.get((4, 1)) or " ".join(x for x in (found.get((1, 3)) or found.get((1, 1)), found.get((2, 3)) or found.get((2, 1))) if x)
+    return re.sub(r"[\x00-\x1f<>]", "", pick or "").strip()[:60]
+
+
+def sfnt_sum(b):
+    b = b + b"\0" * (-len(b) % 4)
+    return sum(int.from_bytes(b[i:i + 4], "big") for i in range(0, len(b), 4)) & 0xFFFFFFFF if len(b) < 64 else sum(struct.unpack(">%dI" % (len(b) // 4), b)) & 0xFFFFFFFF
+
+
+def sfnt_build(data, off, tables):
+    """One standalone font out of a collection: its tables are copied next to each other, with fresh offsets and checksums. The signature table (DSIG) is left out, it would no longer match."""
+    tabs = sorted((t for t in tables if t[0] != b"DSIG"), key=lambda t: t[0])
+    n = len(tabs)
+    sel = n.bit_length() - 1
+    head = data[off:off + 4] + n.to_bytes(2, "big") + ((16 << sel)).to_bytes(2, "big") + sel.to_bytes(2, "big") + (16 * n - (16 << sel)).to_bytes(2, "big")
+    pos, dirs, body, head_at = 12 + 16 * n, b"", b"", None
+    for tag, o, ln in tabs:
+        tb = bytearray(data[o:o + ln])
+        if tag == b"head" and ln >= 12:
+            tb[8:12] = b"\0\0\0\0"
+            head_at = pos + len(body)
+        dirs += tag + sfnt_sum(bytes(tb)).to_bytes(4, "big") + (pos + len(body)).to_bytes(4, "big") + ln.to_bytes(4, "big")
+        body += bytes(tb) + b"\0" * (-ln % 4)
+    out = bytearray(head + dirs + body)
+    if head_at is not None:
+        out[head_at + 8:head_at + 12] = ((0xB1B0AFBA - sfnt_sum(bytes(out))) & 0xFFFFFFFF).to_bytes(4, "big")
+    return bytes(out)
+
+
+def split_font(data):
+    """What an uploaded font file holds: [(extension, bytes, name)]. A collection (.ttc/.otc) gives one entry per font in it. The type comes from the first bytes, never from the file's name."""
+    if len(data) < 16:
+        raise ValueError("That is not a font file.")
+    magic = data[:4]
+    if magic == b"ttcf":
+        n = int.from_bytes(data[8:12], "big")
+        if not 1 <= n <= 256 or 12 + 4 * n > len(data):
+            raise ValueError("That font collection is damaged.")
+        out = []
+        for i in range(min(n, FONT_MAX_FACES)):
+            off = int.from_bytes(data[12 + 4 * i:16 + 4 * i], "big")
+            if data[off:off + 4] not in SFNT_MAGIC:
+                raise ValueError("That font collection is damaged.")
+            tabs = sfnt_tables(data, off)
+            out.append((SFNT_MAGIC[data[off:off + 4]], sfnt_build(data, off, tabs), font_name(data, tabs)))
+        return out
+    if magic in SFNT_MAGIC:
+        tabs = sfnt_tables(data)
+        return [(SFNT_MAGIC[magic], data, font_name(data, tabs))]
+    if magic == b"wOF2":
+        if int.from_bytes(data[8:12], "big") != len(data):
+            raise ValueError("That font file is damaged.")
+        return [("woff2", data, "")]
+    raise ValueError("Only TTF, OTF, WOFF2 and TTC/OTC fonts work.")
+
+
+class Fonts:
+    def __init__(self, folder=None):
+        self.dir = folder or FONT_DIR
+        self.lock = threading.Lock()
+
+    def list(self):
+        out = []
+        try:
+            names = sorted(os.listdir(self.dir), key=lambda n: os.path.getmtime(os.path.join(self.dir, n)))
+        except OSError:
+            return out
+        for n in names:
+            i, _, ext = n.partition(".")
+            if WALL_ID.match(i) and ext in FONT_TYPES:
+                try:
+                    with open(os.path.join(self.dir, i + ".txt"), encoding="utf-8") as f:
+                        label = f.read(80)
+                except OSError:
+                    label = ""
+                out.append({"id": i, "name": label or "Font", "ext": ext, "size": os.path.getsize(os.path.join(self.dir, n))})
+        return out
+
+    def add(self, data, label=""):
+        faces = split_font(data)
+        label = re.sub(r"[\x00-\x1f<>]", "", label or "").strip()[:60]
+        with self.lock:
+            if len(self.list()) + len(faces) > FONT_MAX_COUNT:
+                raise ValueError(f"You can keep {FONT_MAX_COUNT} fonts. Delete some first.")
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            ids = []
+            for ext, blob, name in faces:
+                fid = secrets.token_hex(6)
+                path = os.path.join(self.dir, f"{fid}.{ext}")
+                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(blob)
+                os.replace(path + ".tmp", path)
+                fd = os.open(os.path.join(self.dir, fid + ".txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(name or label or "Font")
+                ids.append(fid)
+        return ids
+
+    def file(self, fid):
+        if not WALL_ID.match(str(fid)):
+            return None
+        for ext, ctype in FONT_TYPES.items():
+            try:
+                with open(os.path.join(self.dir, f"{fid}.{ext}"), "rb") as f:
+                    return f.read(), ctype
+            except OSError:
+                pass
+        return None
+
+    def delete(self, fid):
+        if not WALL_ID.match(str(fid)):
+            return False
+        gone = False
+        for ext in (*FONT_TYPES, "txt"):
+            try:
+                os.remove(os.path.join(self.dir, f"{fid}.{ext}"))
+                gone = gone or ext != "txt"
+            except OSError:
+                pass
+        return gone
+
+
 def ui_build():
     """A short id of the page files this receiver serves. A page remembers the one it was loaded with and tells you to refresh when it changes."""
     h = hashlib.sha1(VERSION.encode())
@@ -2651,6 +2818,7 @@ class Web:
         self.settings = load_web()
         self.weather = Weather()
         self.walls = Wallpapers()
+        self.fonts = Fonts()
         self.cover_cache = ("", b"", "")
         self.feeds = Feeds()
         self.photos = Photos()
@@ -2811,6 +2979,14 @@ class Web:
             if not got:
                 return self.reply(h, 404, {"error": "Not found."})
             return self.reply(h, 200, got[0], got[1], extra={"Cache-Control": "private, max-age=31536000, immutable"})  # the name is random and never reused
+        if method == "GET" and path.startswith("/api/font/"):
+            if not (is_owner or is_display):
+                self.fail(ip)
+                return self.reply(h, 401, {"error": "Key needed."})
+            got = self.fonts.file(path[len("/api/font/"):])
+            if not got:
+                return self.reply(h, 404, {"error": "Not found."})
+            return self.reply(h, 200, got[0], got[1], extra={"Cache-Control": "private, max-age=31536000, immutable"})
         if method == "GET" and path == "/api/cover":
             if not (is_owner or is_display):
                 self.fail(ip)
@@ -2847,6 +3023,18 @@ class Web:
             origin = h.headers.get("Origin")
             if origin and urllib.parse.urlsplit(origin).netloc.lower() != (h.headers.get("Host") or "").lower():
                 return self.reply(h, 403, {"error": "Wrong origin."})
+        if method == "POST" and path == "/api/font":  # the font file itself is the body (not JSON); ?name= is the file's name, used when the font has none of its own
+            try:
+                n = int(h.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n <= 0 or n > FONT_MAX_BYTES:
+                return self.reply(h, 413, {"error": f"Fonts can be up to {FONT_MAX_BYTES // 1_000_000} MB."})
+            try:
+                ids = self.fonts.add(h.rfile.read(n), os.path.splitext((qs.get("name") or [""])[0])[0])
+            except ValueError as e:
+                return self.reply(h, 400, {"error": str(e)})
+            return self.reply(h, 200, {"ids": ids, "fonts": self.fonts.list()})
         if method == "POST" and path == "/api/wallpaper":  # the picture itself is the body (not JSON)
             try:
                 n = int(h.headers.get("Content-Length") or 0)
@@ -2950,7 +3138,7 @@ class Web:
     def api(self, method, path, body):
         pl, cmds, dev = self.ctx["player"], self.ctx["cmds"], self.ctx["dev"]
         if method == "GET" and path == "/api/state":
-            return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "build": ui_build(), "termux": is_termux(), "walls": self.walls.list(), "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
+            return 200, {"device": dev["name"], "server": dev["server"], "version": VERSION, "build": ui_build(), "termux": is_termux(), "walls": self.walls.list(), "fonts": self.fonts.list(), "now": pl.about(), "ssh": ssh_info(), "job": self.bt.snapshot(),
                          "dlna": self.ctx["dlna"].status() if self.ctx.get("dlna") else None, "tv": self.settings["tv"], "sync": {"delay_ms": pl.delay_ms, "clock": pl.clock.info() if pl.clock else None}, "player_ok": bool(read_commands().get("play") or default_play())}
         if method == "GET" and path == "/api/bluetooth":
             return 200, {**bt_list(), "job": self.bt.snapshot()}
@@ -3005,6 +3193,19 @@ class Web:
                     sc["bg"]["wall"] = ""
             save_web(self.settings)
             return 200, {"walls": self.walls.list(), "tv": t, "board": self.settings["board"]}
+        if path == "/api/font/delete":
+            fid = str(body.get("id", ""))
+            if not self.fonts.delete(fid):
+                return 404, {"error": "Not found."}
+            t = self.settings["tv"]
+            for k in ("font", "font_clock"):
+                if t[k] == fid:
+                    t[k] = ""
+            for sc in self.settings["board"]["scenes"]:
+                if sc["font"] == fid:
+                    sc["font"] = ""
+            save_web(self.settings)
+            return 200, {"fonts": self.fonts.list(), "tv": t, "board": self.settings["board"]}
         if path == "/api/geocode":
             try:
                 return 200, {"results": geocode(body.get("q"))}
