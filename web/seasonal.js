@@ -3,14 +3,14 @@
 //
 //   Falling or floating things ...  December: snow | 14 Feb: hearts | 17 Mar: shamrocks | 21 Jun (World Music Day): music notes
 //                                   23 Sep - 15 Nov: autumn leaves | 31 Oct: pumpkins and bats
-//   The logo and the browser-tab icon ... 24-26 Dec: a Santa hat | June: a rainbow | for Romanian visitors: the Romanian flag on 1 Dec (National Day),
+//   The logo and the browser-tab icon ... 24-26 Dec: a Santa hat | June: a rainbow | for Romanian visitors: the 1989 Revolution flag (the tricolour with a hole in the middle) on 16-22 Dec, the Romanian flag on 1 Dec (National Day),
 //                                   24 Jan (Union Day) and 9 May (Independence Day), and a red-and-white Martisor on 1-8 Mar | 1 Apr: upside down
 //                                   "Romanian" = the browser's language is Romanian, or its time zone is Bucharest or Chisinau.
 //   New Year ................... a countdown in the last 10 seconds of 31 December, then fireworks at midnight (if the page is open), and a short
 //                                show the first time the site is opened on 1 January
 //   4 May ...................... "May the Fourth be with you" and a lightsaber that sweeps across the screen once (once per tab session)
 //
-// Try one on any day: add ?seasonal=snow, hearts, shamrocks, music, leaves, halloween, hat, rainbow, flag, martisor, april, newyear or may4 to the address.
+// Try one on any day: add ?seasonal=snow, hearts, shamrocks, music, leaves, halloween, hat, rainbow, flag, revolution, martisor, april, newyear or may4 to the address.
 // To try a date and time (they keep running from there): ?seasonal_date=2026-12-31T23:59:45
 // Off switch: the small ✦ tab on the right edge (remembered per browser), the device's "reduce motion" setting, or Undertow's reduced-effects setting.
 // The animations also stay off when the browser draws without graphics acceleration (slow): Undertow's page handles that itself, Monochrome is checked here.
@@ -67,13 +67,14 @@
     halloween: pick("halloween", is(9, 31)),
     hat: pick("hat", month === 11 && day >= 24 && day <= 26),
     rainbow: pick("rainbow", month === 5),
+    revolution: pick("revolution", ro && month === 11 && day >= 16 && day <= 22), // 16 Dec 1989 Timisoara to 22 Dec, the day the regime fell
     flag: pick("flag", ro && (is(11, 1) || is(0, 24) || is(4, 9))),
     martisor: pick("martisor", ro && month === 2 && day >= 1 && day <= 8), // the Martisor is given from 1 to 8 March
     april: pick("april", is(3, 1)),
     newyear: pick("newyear", (month === 11 && day === 31) || (month === 0 && day === 1)),
     may4: pick("may4", is(4, 4)),
   };
-  const logoMode = today.flag ? "flag" : today.martisor ? "martisor" : today.hat ? "hat" : today.rainbow ? "rainbow" : today.april ? "flip" : "";
+  const logoMode = today.revolution ? "revolution" : today.flag ? "flag" : today.martisor ? "martisor" : today.hat ? "hat" : today.rainbow ? "rainbow" : today.april ? "flip" : "";
   const ambientKind = ["halloween", "hearts", "shamrocks", "music", "snow", "leaves"].find((k) => today[k]) || "";
   window.__ulSeasonal = { today: Object.keys(today).filter((k) => today[k]), ambient: ambientKind, logo: logoMode }; // what is on today (also read by the tests)
   if (!Object.values(today).some(Boolean)) return; // an ordinary day: nothing is added to the page
@@ -344,6 +345,7 @@
   // Monochrome's logo is a 3x3 pixel picture (an inline svg.app-logo, plus a 1024px placeholder cover, appicon.png); Undertow's is /icon.svg.
   const SKINS = {
     flag: { dir: "x", cols: ["#002B7F", "#FCD116", "#CE1126"] },
+    revolution: { dir: "x", cols: ["#002B7F", "#FCD116", "#CE1126"], hole: true }, // the 1989 flag: the tricolour with the communist emblem cut out of the middle
     martisor: { dir: "x", cols: ["#C8102E", "#FFFFFF", "#C8102E"], edge: "#7a1020" }, // the red and white of the Martisor string
     rainbow: { dir: "y", cols: ["#E40303", "#FF8C00", "#FFED00", "#008026", "#24408E", "#732982"] },
     hat: { hat: true },
@@ -355,14 +357,15 @@
   // a Santa hat for the 3x3 picture (it sits on the top edge, tilted, and reaches above it) and one for the 64px Undertow icon
   const HAT3 = '<g shape-rendering="geometricPrecision" transform="rotate(-9 2.1 0.1)"><path d="M1.15 0.12C1.25-0.62 1.85-1.02 2.45-0.92C2.95-0.84 3.2-0.52 3.3-0.14L3.05 0.12Z" fill="#d42426"/><rect x="0.95" y="-0.06" width="2.35" height="0.36" rx="0.18" fill="#fff"/><circle cx="3.36" cy="-0.1" r="0.27" fill="#fff"/></g>';
   const HAT64 = '<g transform="rotate(-9 46 16)"><path d="M33 17C34 4 44-1 52 3C57 5.5 59 10 60 16L57 17Z" fill="#d42426"/><rect x="31" y="13.5" width="30" height="7.5" rx="3.75" fill="#fff"/><circle cx="60.5" cy="15.5" r="4.6" fill="#fff"/></g>';
+  const HOLE3 = '<circle cx="1.5" cy="1.5" r="0.4" fill="#000"/>'; // the cut-out (Monochrome's background is black)
   const ICON64 = '<rect width="64" height="64" rx="12" fill="#061820"/><path d="M-2 18c10-6 18 3 28-1s20-9 40-2M-2 26c10-6 18 3 28-1s20-9 40-2M-2 54c12-6 20 3 30-1s18-6 36 0" fill="none" stroke="#7fe0cf" stroke-width="1.4" opacity=".2"/><path d="M20 14v20a12 12 0 0 0 24 0V14" fill="none" stroke="#ffb02e" stroke-width="6.5" stroke-linecap="round"/><path d="M24.5 35c2.6-2.8 5.2 2.8 7.5 0s4.9 2.8 7.5 0" fill="none" stroke="#e4f3ee" stroke-width="3" stroke-linecap="round"/><path d="M26.5 41c2-2.2 4-.1 5.5-.1s3.5-2.1 5.5.1" fill="none" stroke="#e4f3ee" stroke-width="2.6" stroke-linecap="round" opacity=".5"/>';
-  const monoBody = (sk, id) => `<defs>${sk.cols ? grad(id, sk) : ""}</defs><path shape-rendering="crispEdges" d="${PIX}" fill="${sk.cols ? `url(#${id})` : "#fff"}"${sk.edge ? ` stroke="${sk.edge}" stroke-width=".08" stroke-linejoin="round"` : ""}/>${sk.hat ? HAT3 : ""}`;
+  const monoBody = (sk, id) => `<defs>${sk.cols ? grad(id, sk) : ""}</defs><path shape-rendering="crispEdges" d="${PIX}" fill="${sk.cols ? `url(#${id})` : "#fff"}"${sk.edge ? ` stroke="${sk.edge}" stroke-width=".08" stroke-linejoin="round"` : ""}/>${sk.hat ? HAT3 : ""}${sk.hole ? HOLE3 : ""}`;
   const monoIcon = (sk) => dataSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${sk.hat ? "-0.4 -1.2 4 4.2" : "0 0 3 3"}">${monoBody(sk, "g")}</svg>`);
   const monoApp = (sk) => dataSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><rect width="1024" height="1024" fill="#000"/><g transform="${sk.hat ? "translate(190 270) scale(215)" : "translate(128 128) scale(256)"}">${monoBody(sk, "g")}</g></svg>`);
   const undertowIcon = (sk) => {
     if (sk.hat) return dataSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${ICON64}${HAT64}</svg>`);
     const n = sk.cols.length, bands = sk.cols.map((c, i) => (sk.dir === "x" ? `<rect x="${(64 / n) * i}" width="${64 / n + 0.2}" height="64" fill="${c}"/>` : `<rect y="${(64 / n) * i}" width="64" height="${64 / n + 0.2}" fill="${c}"/>`)).join("");
-    return dataSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><rect width="64" height="64" rx="12"/></clipPath></defs><g clip-path="url(#c)">${bands}</g>${sk.edge ? `<rect x="1" y="1" width="62" height="62" rx="11" fill="none" stroke="${sk.edge}" stroke-width="2"/>` : ""}<path d="M20 14v20a12 12 0 0 0 24 0V14" fill="none" stroke="#061820" stroke-width="10.5" stroke-linecap="round" opacity=".5"/><path d="M20 14v20a12 12 0 0 0 24 0V14" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round"/></svg>`);
+    return dataSvg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><rect width="64" height="64" rx="12"/></clipPath></defs><g clip-path="url(#c)">${bands}</g>${sk.hole ? '<circle cx="32" cy="32" r="13" fill="#061820"/>' : ""}${sk.edge ? `<rect x="1" y="1" width="62" height="62" rx="11" fill="none" stroke="${sk.edge}" stroke-width="2"/>` : ""}<path d="M20 14v20a12 12 0 0 0 24 0V14" fill="none" stroke="#061820" stroke-width="10.5" stroke-linecap="round" opacity=".5"/><path d="M20 14v20a12 12 0 0 0 24 0V14" fill="none" stroke="#fff" stroke-width="6.5" stroke-linecap="round"/></svg>`);
   };
   let logoCount = 0, logoObserver = null, logoTimer = 0;
   const paintLogos = () => {
@@ -379,6 +382,7 @@
       svg.dataset.ulSkin = id;
       if (sk.cols) { svg.insertAdjacentHTML("afterbegin", `<defs data-ul-skin-defs>${grad(id, sk)}</defs>`); g.dataset.ulFill = g.getAttribute("fill") || ""; g.setAttribute("fill", `url(#${id})`); }
       if (sk.edge) { g.setAttribute("stroke", sk.edge); g.setAttribute("stroke-width", ".08"); g.setAttribute("stroke-linejoin", "round"); }
+      if (sk.hole) svg.insertAdjacentHTML("beforeend", `<g data-ul-skin-extra="1">${HOLE3}</g>`);
       if (sk.hat) { svg.dataset.ulOverflow = svg.style.overflow; svg.style.overflow = "visible"; svg.insertAdjacentHTML("beforeend", `<g data-ul-skin-extra="1">${HAT3}</g>`); }
     });
     const swap = (img, to) => { if (!img.dataset.ulSrc) img.dataset.ulSrc = img.getAttribute("src"); img.src = to; };
@@ -443,6 +447,7 @@
     label();
     document.body.appendChild(b);
   };
-  const init = () => { makeSwitch(); start(); if (today.newyear) watchNewYear(); if (today.may4) startSaber(); };
+  const remember = () => { if (!once("ul-revolution") || !on) return; banner("1989 \u2022 We remember the Romanian Revolution", 6000); };
+  const init = () => { makeSwitch(); start(); if (today.newyear) watchNewYear(); if (today.may4) startSaber(); if (today.revolution) remember(); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();

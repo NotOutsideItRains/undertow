@@ -223,6 +223,7 @@ The code is `lib/oauth.mjs`, with its routes in `lib/api.mjs` (`handleOAuth` and
 | --- | --- |
 | December | Snow |
 | 31 December / 1 January | A countdown in the last 10 seconds, fireworks at midnight; one short show the first time the site is opened on 1 January |
+| 16-22 December (Romanian) | The 1989 Revolution flag (the tricolour with the middle cut out) as the logo, and a one-line remembrance once per tab session |
 | 24-26 December | A Santa hat on the logo |
 | 14 February | Hearts |
 | 1-8 March (Romanian) | A red-and-white Martisor logo |
@@ -238,7 +239,7 @@ The code is `lib/oauth.mjs`, with its routes in `lib/api.mjs` (`handleOAuth` and
 "Romanian" means the browser's language is Romanian, or its time zone is Bucharest or Chisinau. The logo changes cover Undertow's icon, Monochrome's sidebar icon and its empty player cover, and the browser-tab icon.
 
 - Off switch: the small ✦ tab on the right edge (remembered per browser). The device's reduce-motion setting and Undertow's reduced-effects setting are respected. Without graphics acceleration (software rendering) the animations stay off, on Undertow through its own reduced-effects mode and on Monochrome through the same check made by the script; the ✦ tab turns them on anyway. The logo changes are not animations, so they still show.
-- To try one on any day: add `?seasonal=snow`, `hearts`, `shamrocks`, `music`, `leaves`, `halloween`, `hat`, `rainbow`, `flag`, `martisor`, `april`, `newyear` or `may4` to the address. To try a date and time: `?seasonal_date=2026-12-31T23:59:45`.
+- To try one on any day: add `?seasonal=snow`, `hearts`, `shamrocks`, `music`, `leaves`, `halloween`, `hat`, `rainbow`, `flag`, `revolution`, `martisor`, `april`, `newyear` or `may4` to the address. To try a date and time: `?seasonal_date=2026-12-31T23:59:45`.
 - To add a day: add it to the `today` table in `web/seasonal.js`, and a new falling thing to `KINDS` or a new logo to `SKINS` if it needs one.
 
 ## Rebuilding the second player
